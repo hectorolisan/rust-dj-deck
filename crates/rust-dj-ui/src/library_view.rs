@@ -302,7 +302,7 @@ impl LibraryView {
         library: &Library,
         playing: Playing,
     ) -> rust_dj_core::Result<Option<Action>> {
-        const ROW: f32 = 24.0;
+        const ROW: f32 = 30.0;
         let mut result = Ok(());
         let mut action = None;
         let free = ui.available_width() - 210.0;
@@ -314,17 +314,18 @@ impl LibraryView {
             (Sort::Time, "Time", 60.0),
         ];
         self.header(ui, p, &columns);
+        // Stripes touch each other.
+        ui.spacing_mut().item_spacing.y = 0.0;
         let mut scroll = egui::ScrollArea::vertical().id_salt("tracks").auto_shrink(false);
         if std::mem::take(&mut self.reveal) {
             let at = self.shown.iter().position(|&i| Some(self.rows[i].id) == self.selected);
             let middle = ui.available_height() / 2.0;
-            let step = ROW + ui.spacing().item_spacing.y;
-            scroll = scroll.vertical_scroll_offset((at.unwrap_or(0) as f32 * step - middle).max(0.0));
+            scroll = scroll.vertical_scroll_offset((at.unwrap_or(0) as f32 * ROW - middle).max(0.0));
         }
         let mut changed = false;
         scroll.show_rows(ui, ROW, self.shown.len(), |ui, range| {
-            for &i in &self.shown[range] {
-                let row = &self.rows[i];
+            for at in range {
+                let row = &self.rows[self.shown[at]];
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                 r.widget_info(|| {
                     let on = Some(row.id) == self.selected;
@@ -334,6 +335,8 @@ impl LibraryView {
                     p.brand.gamma_multiply(0.25)
                 } else if r.hovered() {
                     p.border.gamma_multiply(0.6)
+                } else if at % 2 == 0 {
+                    p.fg.gamma_multiply(0.05)
                 } else {
                     egui::Color32::TRANSPARENT
                 };
