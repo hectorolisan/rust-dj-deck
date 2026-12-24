@@ -201,6 +201,15 @@ impl Deck {
         }
     }
 
+    /// Plays from the cue point, again and again with each press.
+    pub fn stutter(&mut self) {
+        if self.track.is_some() {
+            self.preview = None;
+            self.seek(self.cue);
+            self.playing = true;
+        }
+    }
+
     fn preview(&mut self, at: f64) {
         self.jump(at);
         self.preview = Some(at);

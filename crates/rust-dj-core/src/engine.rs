@@ -18,6 +18,8 @@ pub enum DeckCommand {
     Stems(i64, Arc<Stems>),
     Grid(i64, Option<Grid>),
     PlayPause,
+    /// Plays from the cue point.
+    Stutter,
     Cue(bool),
     Seek(f64),
     HotCue(usize, bool),
@@ -393,6 +395,7 @@ impl Engine {
                     self.align(d);
                 }
             }
+            C::Stutter => ch.deck.stutter(),
             C::Cue(down) => ch.deck.cue(down),
             C::Seek(to) => ch.deck.seek(to),
             C::HotCue(slot, down) => ch.deck.hot_cue(slot, down),

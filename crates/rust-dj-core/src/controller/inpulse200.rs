@@ -1,0 +1,630 @@
+//! Hercules DJControl Inpulse 200 MK2.
+//!
+//! The low nibble of the status byte tells the part of the board: 0 the shared controls, 1 and 2 the decks, 3 to 5 the
+//! same with SHIFT held, 6 and 7 the pads. Knobs and faders send 14 bits: the low half comes 0x20 controls above.
+
+use super::{Event, Panel};
+use crate::deck::STEMS;
+use crate::dsp::FX;
+use crate::engine::{Command, DECKS, DeckCommand as C, DeckState, State};
+use std::time::{Duration, Instant};
+
+/// Part of the MIDI port name, in lowercase.
+pub const PORT: &str = "inpulse 200 mk2";
+/// Makes the board send the position of every knob and fader.
+pub const HELLO: [u8; 3] = [0xB0, 0x7F, 0x7F];
+
+/// Steps of the jog wheel in a turn.
+const TICKS: f64 = 248.0;
+/// A record turns 33 and a third times a minute.
+const SCRATCH: f64 = 1.8 / TICKS;
+/// The jog wheel moves this much faster with SHIFT.
+const SEARCH: f64 = 8.0;
+/// Seconds of nudge per step.
+const NUDGE: f64 = 0.0015;
+
+/// Stem of each pad: vocals, melody, bass and drums.
+pub const PAD_STEMS: [usize; STEMS] = [3, 2, 1, 0];
+
+pub enum Action {
+    Engine(Command),
+    App(Event),
+}
+
+pub struct Mapper {
+    /// Touching the top of the jog wheel stops the record, instead of nudging it.
+    vinyl: [bool; DECKS],
+    /// High halves waiting for the low ones.
+    high: [[u8; 0x20]; 16],
+    tempo: [Tempo; DECKS],
+}
+
+/// The tempo fader does nothing until it meets the tempo of the deck, which sync may have changed.
+#[derive(Clone, Copy, Default)]
+struct Tempo {
+    fader: Option<f64>,
+    sent: Option<(f64, Instant)>,
+    range: f64,
+}
+
+/// The engine shows a new tempo after a block of audio.
+const TEMPO_LAG: Duration = Duration::from_millis(100);
+
+impl Tempo {
+    fn moved(&mut self, fader: f64, range: f64, now: f64, at: Instant) -> bool {
+        let last = self.fader.replace(fader);
+        let ours = self.range == range
+            && self
+                .sent
+                .is_some_and(|(sent, when)| at - when < TEMPO_LAG || (sent - now).abs() < 1e-6);
+        let met = last.is_none_or(|last| {
+            let slack = range * 0.01;
+            (last.min(fader) - slack..=last.max(fader) + slack).contains(&now)
+        });
+        let take = ours || met;
+        if take {
+            self.sent = Some((fader, at));
+            self.range = range;
+        }
+        take
+    }
+}
+
+/// Signed steps of a wheel.
+fn steps(value: u8) -> f64 {
+    let v = f64::from(value);
+    if value < 0x40 { v } else { v - 128.0 }
+}
+
+impl Default for Mapper {
+    fn default() -> Self {
+        Self {
+            vinyl: [true; DECKS],
+            high: [[0; 0x20]; 16],
+            tempo: Default::default(),
+        }
+    }
+}
+
+impl Mapper {
+    pub fn handle(&mut self, message: &[u8], state: &State, panel: &Panel, at: Instant, mut act: impl FnMut(Action)) {
+        let &[status, number, value] = message else {
+            return;
+        };
+        let part = usize::from(status & 0x0F);
+        let down = status & 0xF0 == 0x90 && value > 0;
+        match status & 0xF0 {
+            0x80 | 0x90 => match part {
+                0 | 3 => self.shared_button(part == 3, number, down, act),
+                1 | 2 => self.deck_button(part - 1, false, number, down, state, |c| {
+                    act(c);
+                }),
+                4 | 5 => self.deck_button(part - 4, true, number, down, state, |c| {
+                    act(c);
+                }),
+                6 | 7 => pad(part - 6, number, down, state, |c| act(Action::Engine(c))),
+                _ => {}
+            },
+            0xB0 => match (part, number) {
+                (0, 0x01) => act(Action::App(Event::Browse(steps(value) as i32))),
+                (3, 0x01) => act(Action::App(Event::Page(steps(value) as i32))),
+                (1 | 2, 0x09 | 0x0A) => {
+                    let steps = steps(value);
+                    // The engine decides by the hand: a wheel that is not held is nudged.
+                    act(Action::Engine(Command::Deck(
+                        part - 1,
+                        if number == 0x0A && self.scratches(part - 1, state) {
+                            C::Scratch(steps * SCRATCH)
+                        } else {
+                            C::Nudge(steps * NUDGE)
+                        },
+                    )));
+                }
+                (4 | 5, 0x09 | 0x0A) => {
+                    let seconds = steps(value) * SCRATCH * SEARCH;
+                    act(Action::Engine(Command::Deck(part - 4, C::Scratch(seconds))));
+                }
+                (_, 0x00..0x20) => self.high[part][usize::from(number)] = value,
+                (_, 0x20..0x40) => {
+                    let number = number - 0x20;
+                    let high = u16::from(self.high[part][usize::from(number)]);
+                    let mut knob = f32::from(high << 7 | u16::from(value)) / 16_383.0;
+                    // The notch in the middle is not exact.
+                    if (knob - 0.5).abs() < 0.003 {
+                        knob = 0.5;
+                    }
+                    if let Some(command) = self.knob(part, number, knob, state, panel, at) {
+                        act(Action::Engine(command));
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn scratches(&self, deck: usize, state: &State) -> bool {
+        self.vinyl[deck] || !state.decks[deck].playing.get()
+    }
+
+    fn shared_button(&self, shift: bool, number: u8, down: bool, mut act: impl FnMut(Action)) {
+        if !down {
+            return;
+        }
+        match (shift, number) {
+            (false, 0x00) => act(Action::App(Event::Focus)),
+            (true, 0x00) => act(Action::App(Event::Expand)),
+            (_, 0x03) => act(Action::App(Event::Assist)),
+            _ => {}
+        }
+    }
+
+    fn deck_button(
+        &mut self,
+        d: usize,
+        shift: bool,
+        number: u8,
+        down: bool,
+        state: &State,
+        mut act: impl FnMut(Action),
+    ) {
+        let mut deck = |c| act(Action::Engine(Command::Deck(d, c)));
+        // These two also matter when released.
+        match (shift, number) {
+            (false, 0x06) => return deck(C::Cue(down)),
+            (_, 0x08) => {
+                let hold = down && (shift || self.scratches(d, state));
+                return deck(C::Touch(hold));
+            }
+            _ if !down => {
+                // SHIFT was pressed while CUE was held.
+                if number == 0x06 {
+                    deck(C::Cue(false));
+                }
+                return;
+            }
+            _ => {}
+        }
+        match (shift, number) {
+            (false, 0x03) => deck(C::ToggleLoop),
+            (true, 0x03) => self.vinyl[d] = !self.vinyl[d],
+            (false, 0x05) => deck(C::Sync),
+            (true, 0x05) => deck(C::Tempo(1.0)),
+            (true, 0x06) => deck(C::Seek(0.0)),
+            (false, 0x07) => deck(C::PlayPause),
+            (true, 0x07) => deck(C::Stutter),
+            (false, 0x09) => deck(C::ScaleLoop(0.5)),
+            (false, 0x0A) => deck(C::ScaleLoop(2.0)),
+            (true, 0x09) => deck(C::LoopIn),
+            (true, 0x0A) => deck(C::LoopOut),
+            (_, 0x0C) => deck(C::Pfl),
+            (false, 0x0D) => act(Action::App(Event::Load(d))),
+            (true, 0x0D) => act(Action::App(Event::Unload(d))),
+            _ => {}
+        }
+    }
+
+    /// Knobs do the same with SHIFT, so they never disagree with their position.
+    fn knob(
+        &mut self,
+        part: usize,
+        number: u8,
+        knob: f32,
+        state: &State,
+        panel: &Panel,
+        at: Instant,
+    ) -> Option<Command> {
+        let d = match part {
+            // 3 and 4 are the master and headphone knobs: the sound card of the board already applies them.
+            0 | 3 => return (number == 0x00).then_some(Command::Crossfader(knob)),
+            1 | 2 => part - 1,
+            4 | 5 => part - 4,
+            _ => return None,
+        };
+        let command = match number {
+            0x00 => C::Volume(knob),
+            0x01 => C::Filter(knob),
+            0x02 => C::Eq(0, knob),
+            0x04 => C::Eq(2, knob),
+            0x05 => C::Trim(knob),
+            0x08 => {
+                let range = panel.tempo_range();
+                let tempo = 1.0 + (f64::from(knob) * 2.0 - 1.0) * range;
+                let deck = &state.decks[d];
+                let take = self.tempo[d].moved(tempo, range, deck.tempo.get(), at);
+                if !take || deck.synced.get() {
+                    return None;
+                }
+                C::Tempo(tempo)
+            }
+            _ => return None,
+        };
+        Some(Command::Deck(d, command))
+    }
+
+    /// Every light as (status, number, value).
+    pub fn lights(&self, state: &State, panel: &Panel) -> Vec<[u8; 3]> {
+        let mut lights = Vec::with_capacity(100);
+        let mut light = |status: u8, number: u8, on: bool| lights.push([status, number, if on { 0x7F } else { 0 }]);
+        light(0x90, 0x03, panel.assist());
+        for (d, deck) in state.decks.iter().enumerate() {
+            let (n, playing) = (d as u8, deck.playing.get());
+            light(0x91 + n, 0x07, playing);
+            light(0x91 + n, 0x06, !playing && deck.track().is_some());
+            light(0x91 + n, 0x05, deck.synced.get());
+            light(0x91 + n, 0x03, deck.looping.get());
+            light(0x94 + n, 0x03, self.vinyl[d]);
+            light(0x91 + n, 0x0C, deck.pfl.get());
+            let [forward, back, slower, faster] = guide(deck, &state.decks[1 - d]);
+            light(0x91 + n, 0x1C, forward);
+            light(0x91 + n, 0x1D, back);
+            light(0x91 + n, 0x1E, slower);
+            light(0x91 + n, 0x1F, faster);
+            for (pad, &stem) in PAD_STEMS.iter().enumerate() {
+                let modes = [
+                    deck.cue(pad).is_some(),
+                    deck.has_stems.get() && !deck.muted[stem].get(),
+                    if pad < FX {
+                        deck.fx[pad].get()
+                    } else {
+                        deck.fx_target().is_some()
+                    },
+                    state.samples[d * 4 + pad].get(),
+                ];
+                for (mode, on) in modes.into_iter().enumerate() {
+                    let number = (mode * 0x10 + pad) as u8;
+                    light(0x96 + n, number, on);
+                    light(0x96 + n, number + 8, on);
+                }
+            }
+        }
+        // Blue.
+        lights.push([0x90, 0x04, 0x05]);
+        lights
+    }
+}
+
+fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Command)) {
+    let deck = &state.decks[d];
+    let (mode, shift, pad) = (number >> 4, number & 8 != 0, usize::from(number & 7));
+    if pad > 3 {
+        return;
+    }
+    let mut send = |c| act(Command::Deck(d, c));
+    match (mode, shift) {
+        (0, false) => send(C::HotCue(pad, down)),
+        (0, true) if down => send(C::ClearCue(pad)),
+        // SHIFT was pressed while the pad was held.
+        (0, true) => send(C::HotCue(pad, false)),
+        // Held effects.
+        (2, true) if pad < FX => send(C::Fx(pad, down)),
+        _ if !down => {}
+        (1, false) => {
+            let stem = PAD_STEMS[pad];
+            send(C::Mute(stem, !deck.muted[stem].get()));
+        }
+        (1, true) => send(C::Solo(PAD_STEMS[pad])),
+        (2, false) if pad < FX => send(C::Fx(pad, !deck.fx[pad].get())),
+        (2, false) => send(C::FxTarget(next_target(deck.fx_target()))),
+        (2, true) => send(C::FxTarget(None)),
+        (3, false) => act(Command::PlaySample(d * 4 + pad)),
+        (3, true) => act(Command::StopSample(d * 4 + pad)),
+        _ => {}
+    }
+}
+
+/// Whole track, then each stem in the order of the pads.
+pub fn next_target(target: Option<usize>) -> Option<usize> {
+    match target {
+        None => Some(PAD_STEMS[0]),
+        Some(t) => {
+            let at = PAD_STEMS.iter().position(|s| *s == t)?;
+            PAD_STEMS.get(at + 1).copied()
+        }
+    }
+}
+
+/// Arrows of the beatmatch guide: push the wheel forward or back, slow down or speed up.
+/// Its button on the board turns the lights off by itself.
+fn guide(deck: &DeckState, other: &DeckState) -> [bool; 4] {
+    let (Some(ours), Some(theirs)) = (deck.grid(), other.grid()) else {
+        return [false; 4];
+    };
+    let tempo = ours.bpm * deck.tempo.get() - theirs.bpm * other.tempo.get();
+    let mut arrows = [false, false, tempo > 0.1, tempo < -0.1];
+    if deck.playing.get() && other.playing.get() {
+        let gap = ours.beats_at(deck.position.get()) - theirs.beats_at(other.position.get());
+        let gap = gap - gap.round();
+        arrows[0] = gap < -0.02;
+        arrows[1] = gap > 0.02;
+    }
+    arrows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deck::{Audio, Grid, HOT_CUES, Track};
+    use crate::engine::{Engine, Remote};
+    use std::sync::Arc;
+
+    struct Board {
+        mapper: Mapper,
+        engine: Engine,
+        remote: Arc<Remote>,
+        panel: Panel,
+        at: Instant,
+        events: Vec<Event>,
+    }
+
+    impl Board {
+        fn new() -> Self {
+            let (engine, remote) = Engine::new(44_100);
+            for d in 0..2 {
+                let track = Track {
+                    id: d as i64 + 1,
+                    audio: Audio {
+                        rate: 44_100,
+                        frames: vec![[0.1; 2]; 44_100 * 30],
+                    },
+                    grid: Some(Grid { bpm: 120.0, first: 0.0 }),
+                    cues: [None; HOT_CUES],
+                };
+                remote.deck(d, C::Load(Some(Arc::new(track))));
+            }
+            let mut board = Self {
+                mapper: Mapper::default(),
+                engine,
+                remote,
+                panel: Panel::default(),
+                at: Instant::now(),
+                events: vec![],
+            };
+            board.run(1);
+            board
+        }
+
+        fn run(&mut self, blocks: usize) {
+            let mut out = [0.0; 441 * 4];
+            for _ in 0..blocks {
+                self.engine.process(&mut out, 4);
+                self.at += Duration::from_millis(10);
+            }
+        }
+
+        fn send(&mut self, message: [u8; 3]) {
+            let state = &self.remote.state;
+            self.mapper.handle(&message, state, &self.panel, self.at, |a| match a {
+                Action::Engine(c) => self.remote.send(c),
+                Action::App(e) => self.events.push(e),
+            });
+            self.run(1);
+        }
+
+        fn press(&mut self, status: u8, number: u8) {
+            self.send([status, number, 0x7F]);
+            self.send([status, number, 0]);
+        }
+
+        fn knob(&mut self, status: u8, number: u8, value: u16) {
+            self.send([status, number, (value >> 7) as u8]);
+            self.send([status, number + 0x20, (value & 0x7F) as u8]);
+        }
+
+        fn deck(&self, d: usize) -> &DeckState {
+            &self.remote.state.decks[d]
+        }
+
+        fn lit(&self, status: u8, number: u8) -> bool {
+            let lights = self.mapper.lights(&self.remote.state, &self.panel);
+            lights.iter().any(|l| l[0] == status && l[1] == number && l[2] > 0)
+        }
+    }
+
+    #[test]
+    fn transport_of_both_decks() {
+        let mut b = Board::new();
+        for (d, status) in [(0, 0x91), (1, 0x92)] {
+            assert!(b.lit(status, 0x06) && !b.lit(status, 0x07));
+            b.press(status, 0x07);
+            assert!(b.deck(d).playing.get() && b.lit(status, 0x07));
+            b.press(status, 0x0C);
+            assert!(b.deck(d).pfl.get() && b.lit(status, 0x0C));
+            b.press(status, 0x03);
+            assert!(b.deck(d).looping.get() && b.lit(status, 0x03));
+            b.press(status, 0x09);
+            assert_eq!(b.deck(d).loop_beats.get(), 2.0);
+            b.press(status, 0x0A);
+            assert_eq!(b.deck(d).loop_beats.get(), 4.0);
+            b.press(status, 0x06);
+            assert!(!b.deck(d).playing.get());
+        }
+    }
+
+    #[test]
+    fn shift_layer() {
+        let mut b = Board::new();
+        b.press(0x91, 0x07);
+        b.run(100);
+        b.press(0x94, 0x09);
+        b.run(50);
+        b.press(0x94, 0x0A);
+        let (start, end) = b.deck(0).bounds().unwrap();
+        assert!((end - start - 0.52).abs() < 0.03);
+        b.press(0x94, 0x06);
+        assert!(b.deck(0).position.get() < 0.1);
+        b.knob(0xB1, 0x08, 16_383);
+        assert!((b.deck(0).tempo.get() - 1.08).abs() < 1e-6);
+        b.press(0x94, 0x05);
+        assert_eq!(b.deck(0).tempo.get(), 1.0);
+        // The fader is far from the tempo now: it must come back through it.
+        b.run(20);
+        b.knob(0xB1, 0x08, 16_000);
+        assert_eq!(b.deck(0).tempo.get(), 1.0);
+        b.knob(0xB1, 0x08, 7_000);
+        assert!(b.deck(0).tempo.get() < 1.0);
+    }
+
+    #[test]
+    fn fast_fader_moves_are_followed() {
+        let mut b = Board::new();
+        for value in [8192, 4000, 0, 9000, 16_383] {
+            b.knob(0xB2, 0x08, value);
+        }
+        assert!((b.deck(1).tempo.get() - 1.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn synced_deck_ignores_its_fader() {
+        let mut b = Board::new();
+        b.knob(0xB1, 0x08, 16_383);
+        b.press(0x92, 0x05);
+        b.knob(0xB2, 0x08, 0);
+        b.knob(0xB2, 0x08, 16_383);
+        assert!(b.deck(1).synced.get() && b.lit(0x92, 0x05));
+        assert!((b.deck(1).tempo.get() - 1.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn knobs_and_faders() {
+        let mut b = Board::new();
+        // What the board answers to HELLO with everything in the middle.
+        for number in [0x01, 0x02, 0x04, 0x05] {
+            b.knob(0xB2, number, 0x40 << 7);
+        }
+        let d = b.deck(1);
+        let knobs = [d.filter.get(), d.eq[0].get(), d.eq[2].get(), d.trim.get()];
+        assert_eq!(knobs, [0.5; 4]);
+        b.knob(0xB1, 0x00, 0);
+        assert_eq!(b.deck(0).volume.get(), 0.0);
+        b.knob(0xB0, 0x00, 16_383);
+        assert_eq!(b.remote.state.crossfader.get(), 1.0);
+        // Master and headphones only change the sound card.
+        b.knob(0xB0, 0x03, 0);
+        assert_eq!(b.remote.state.master.get(), 1.0);
+    }
+
+    #[test]
+    fn jog_wheel() {
+        let mut b = Board::new();
+        b.press(0x91, 0x07);
+        b.run(100);
+        b.send([0x91, 0x08, 0x7F]);
+        b.run(10);
+        let held = b.deck(0).position.get();
+        for _ in 0..124 {
+            b.send([0xB1, 0x0A, 0x7F]);
+        }
+        b.run(10);
+        // Half a turn back.
+        assert!((held - b.deck(0).position.get() - 0.9).abs() < 0.03);
+        b.send([0x91, 0x08, 0]);
+        b.run(20);
+        assert!(b.deck(0).position.get() > held - 0.9 + 0.1);
+        // Without vinyl mode the top only nudges.
+        b.press(0x94, 0x03);
+        let before = b.deck(0).position.get();
+        b.send([0x91, 0x08, 0x7F]);
+        b.send([0xB1, 0x0A, 1]);
+        b.run(98);
+        assert!((b.deck(0).position.get() - before - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn every_pad_mode() {
+        let mut b = Board::new();
+        b.press(0x97, 0x01);
+        assert!(b.deck(1).cue(1).is_some() && b.lit(0x97, 0x01));
+        b.press(0x97, 0x09);
+        assert!(b.deck(1).cue(1).is_none() && !b.lit(0x97, 0x01));
+
+        b.press(0x96, 0x10);
+        assert!(b.deck(0).muted[3].get());
+        b.press(0x96, 0x1B);
+        let muted: Vec<bool> = b.deck(0).muted.iter().map(|m| m.get()).collect();
+        assert_eq!(muted, [false, true, true, true]);
+
+        b.press(0x96, 0x21);
+        assert!(b.deck(0).fx[1].get() && b.lit(0x96, 0x21));
+        b.send([0x96, 0x28, 0x7F]);
+        assert!(b.deck(0).fx[0].get());
+        b.send([0x96, 0x28, 0]);
+        assert!(!b.deck(0).fx[0].get());
+        b.press(0x96, 0x23);
+        assert_eq!(b.deck(0).fx_target(), Some(3));
+        b.press(0x96, 0x2B);
+        assert_eq!(b.deck(0).fx_target(), None);
+
+        let sound = Audio {
+            rate: 44_100,
+            frames: vec![[0.1; 2]; 44_100],
+        };
+        b.remote.send(Command::LoadSample(6, Some(Arc::new(sound))));
+        b.press(0x97, 0x32);
+        assert!(b.remote.state.samples[6].get() && b.lit(0x97, 0x32));
+        b.press(0x97, 0x3A);
+        assert!(!b.remote.state.samples[6].get());
+    }
+
+    #[test]
+    fn effects_go_around_the_stems() {
+        let mut seen = vec![None];
+        while let Some(t) = next_target(*seen.last().unwrap()) {
+            seen.push(Some(t));
+        }
+        assert_eq!(seen, [None, Some(3), Some(2), Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn browser() {
+        let mut b = Board::new();
+        b.send([0xB0, 0x01, 0x01]);
+        b.send([0xB0, 0x01, 0x7F]);
+        b.send([0xB3, 0x01, 0x01]);
+        for (status, number) in [(0x90, 0), (0x93, 0), (0x90, 3), (0x92, 0x0D), (0x95, 0x0D)] {
+            b.press(status, number);
+        }
+        use Event::*;
+        assert_eq!(
+            b.events,
+            [
+                Browse(1),
+                Browse(-1),
+                Page(1),
+                Focus,
+                Expand,
+                Assist,
+                Load(1),
+                Unload(1)
+            ]
+        );
+    }
+
+    #[test]
+    fn guide_points_the_way() {
+        let mut b = Board::new();
+        b.press(0x91, 0x07);
+        b.press(0x92, 0x07);
+        b.knob(0xB1, 0x08, 0);
+        assert!(b.lit(0x91, 0x1F) && !b.lit(0x91, 0x1E));
+        assert!(b.lit(0x92, 0x1E) && !b.lit(0x92, 0x1F));
+        // Deck 1 is slower and has fallen behind.
+        b.run(100);
+        assert!(b.lit(0x91, 0x1C) && b.lit(0x92, 0x1D));
+    }
+
+    #[test]
+    fn ignores_noise() {
+        let mut b = Board::new();
+        let state = b.remote.state.clone();
+        for message in [&[][..], &[0xF8], &[0x90, 0x00], &[0xF0, 1, 2, 3, 0xF7]] {
+            b.mapper
+                .handle(message, &state, &b.panel, b.at, |_| panic!("{message:?}"));
+        }
+        for status in 0x80..=0xFFu8 {
+            for number in 0..0x80 {
+                b.mapper.handle(&[status, number, 0x7F], &state, &b.panel, b.at, |_| {});
+            }
+        }
+    }
+}

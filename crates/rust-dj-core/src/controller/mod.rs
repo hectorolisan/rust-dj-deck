@@ -1,0 +1,229 @@
+//! Physical controllers over MIDI. They can be plugged in and out at any time.
+
+mod inpulse200;
+
+use crate::engine::Remote;
+use inpulse200::{Action, HELLO, Mapper, PORT};
+pub use inpulse200::{PAD_STEMS, next_target};
+use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// What the board asks from the interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Rows up or down.
+    Browse(i32),
+    Page(i32),
+    /// Switch between playlists and tracks.
+    Focus,
+    /// Library in the whole window, or back.
+    Expand,
+    /// Only the tracks that mix well with the one playing.
+    Assist,
+    Load(usize),
+    Unload(usize),
+}
+
+/// Choices of the interface that change what the board does or shows.
+pub struct Panel {
+    /// Reach of the tempo fader, in percent.
+    tempo_range: AtomicU32,
+    assist: AtomicBool,
+}
+
+pub const TEMPO_RANGES: [u32; 3] = [8, 16, 50];
+
+impl Default for Panel {
+    fn default() -> Self {
+        Self {
+            tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
+            assist: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Panel {
+    /// As a fraction of the speed.
+    pub fn tempo_range(&self) -> f64 {
+        f64::from(self.tempo_range.load(Relaxed)) / 100.0
+    }
+
+    pub fn set_tempo_range(&self, percent: u32) {
+        self.tempo_range.store(percent, Relaxed);
+    }
+
+    pub fn assist(&self) -> bool {
+        self.assist.load(Relaxed)
+    }
+
+    pub fn set_assist(&self, on: bool) {
+        self.assist.store(on, Relaxed);
+    }
+}
+
+struct Connection {
+    _input: MidiInputConnection<()>,
+    output: MidiOutputConnection,
+    mapper: Arc<Mutex<Mapper>>,
+    /// What each light shows now.
+    shown: Vec<[u8; 3]>,
+}
+
+fn is_ours(name: &str) -> bool {
+    name.to_lowercase().contains(PORT)
+}
+
+fn present() -> bool {
+    MidiInput::new("rust-dj-deck").is_ok_and(|midi| {
+        let ports = midi.ports();
+        ports.iter().any(|p| midi.port_name(p).is_ok_and(|n| is_ours(&n)))
+    })
+}
+
+fn connect(remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Notify) -> crate::Result<Option<Connection>> {
+    let input = MidiInput::new("rust-dj-deck")?;
+    let output = MidiOutput::new("rust-dj-deck")?;
+    let find = input
+        .ports()
+        .into_iter()
+        .find(|p| input.port_name(p).is_ok_and(|n| is_ours(&n)));
+    let Some(from) = find else {
+        return Ok(None);
+    };
+    let find = output
+        .ports()
+        .into_iter()
+        .find(|p| output.port_name(p).is_ok_and(|n| is_ours(&n)));
+    let Some(to) = find else {
+        return Ok(None);
+    };
+    let mapper = Arc::new(Mutex::new(Mapper::default()));
+    let (ours, remote, panel, events) = (mapper.clone(), remote.clone(), panel.clone(), events.clone());
+    let input = input
+        .connect(
+            &from,
+            "in",
+            move |_, message, ()| {
+                let mut mapper = ours.lock().unwrap();
+                mapper.handle(message, &remote.state, &panel, Instant::now(), |action| match action {
+                    Action::Engine(command) => remote.send(command),
+                    Action::App(event) => events.send(event),
+                });
+            },
+            (),
+        )
+        .map_err(|e| e.to_string())?;
+    let mut output = output.connect(&to, "out").map_err(|e| e.to_string())?;
+    output.send(&HELLO)?;
+    Ok(Some(Connection {
+        _input: input,
+        output,
+        mapper,
+        shown: vec![],
+    }))
+}
+
+impl Connection {
+    /// Sends the lights that changed.
+    fn light(&mut self, lights: Vec<[u8; 3]>) -> crate::Result<()> {
+        for (i, light) in lights.iter().enumerate() {
+            if self.shown.get(i) != Some(light) {
+                self.output.send(light)?;
+            }
+        }
+        self.shown = lights;
+        Ok(())
+    }
+}
+
+/// Channel to the interface that also wakes it up.
+#[derive(Clone)]
+struct Notify {
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl Notify {
+    fn send(&self, event: Event) {
+        let _ = self.events.send(event);
+        (self.wake)();
+    }
+}
+
+pub struct Controller {
+    connected: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+const LIGHTS_EVERY: Duration = Duration::from_millis(30);
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+impl Controller {
+    /// Looks for a board until it is dropped. `wake` is called after each event.
+    pub fn start(
+        remote: Arc<Remote>,
+        panel: Arc<Panel>,
+        events: Sender<Event>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let connected = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let notify = Notify {
+            events,
+            wake: Arc::new(wake),
+        };
+        let (is_connected, stopped) = (connected.clone(), stop.clone());
+        let thread = thread::spawn(move || {
+            let mut connection: Option<Connection> = None;
+            let mut looked: Option<Instant> = None;
+            while !stopped.load(Relaxed) {
+                if looked.is_none_or(|l| l.elapsed() >= LOOK_EVERY) {
+                    looked = Some(Instant::now());
+                    match &connection {
+                        Some(_) if !present() => connection = None,
+                        // Fails while another program has the board; the next try may work.
+                        None => connection = connect(&remote, &panel, &notify).unwrap_or(None),
+                        Some(_) => {}
+                    }
+                }
+                if let Some(c) = &mut connection {
+                    let lights = c.mapper.lock().unwrap().lights(&remote.state, &panel);
+                    if c.light(lights).is_err() {
+                        connection = None;
+                    }
+                }
+                if is_connected.swap(connection.is_some(), Relaxed) != connection.is_some() {
+                    (notify.wake)();
+                }
+                thread::sleep(LIGHTS_EVERY);
+            }
+            if let Some(mut c) = connection {
+                let off = c.shown.iter().map(|l| [l[0], l[1], 0]).collect();
+                let _ = c.light(off);
+            }
+        });
+        Self {
+            connected,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn connected(&self) -> bool {
+        self.connected.load(Relaxed)
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

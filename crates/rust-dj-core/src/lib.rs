@@ -1,6 +1,7 @@
 //! Headless DJ engine. It knows nothing about the interface.
 
 pub mod analysis;
+pub mod controller;
 pub mod deck;
 pub mod decode;
 mod dsp;
