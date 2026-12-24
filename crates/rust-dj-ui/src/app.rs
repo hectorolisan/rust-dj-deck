@@ -64,7 +64,8 @@ fn stem_of(path: &str) -> String {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> rust_dj_core::Result<Self> {
         theme::install(&cc.egui_ctx);
-        let library = Arc::new(Library::open(&data_dir().join("library.db"))?);
+        let data = data_dir();
+        let library = Arc::new(Library::open(&data.join("library.db"))?);
         let look = settings::Look::load(&library);
         look.apply(&cc.egui_ctx);
         let device = library.setting("output");
@@ -84,7 +85,7 @@ impl App {
         let (tx, events) = channel();
         let ctx = cc.egui_ctx.clone();
         let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
-        let jobs = Jobs::new(library.clone(), remote.clone());
+        let jobs = Jobs::new(library.clone(), remote.clone(), &data);
         let mut app = Self {
             look,
             output,
@@ -338,8 +339,7 @@ impl App {
         let gap = ui.spacing().item_spacing.x;
         // Cards add their margins and borders.
         let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap - 66.0) / 2.0;
-        let library = self.library.clone();
-        let panel = self.panel.clone();
+        let (jobs, panel) = (self.jobs.clone(), self.panel.clone());
         let mut results = vec![];
         ui.horizontal_top(|ui| {
             for d in 0..DECKS {
@@ -354,7 +354,7 @@ impl App {
                 card(ui, p, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(side);
-                        results.push(self.decks[d].show(ui, p, &remote, d, &library, &panel));
+                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel));
                     });
                 });
             }
@@ -376,6 +376,10 @@ impl App {
         let files = rfd::FileDialog::new;
         match self.check(action).flatten() {
             Some(Action::Load(deck, id)) => self.load(deck, id),
+            Some(Action::Remove(id)) => {
+                let removed = self.jobs.remove(id);
+                self.check(removed);
+            }
             Some(Action::AddFolder) => self.jobs.add(files().pick_folders().unwrap_or_default()),
             Some(Action::AddFiles) => {
                 let files = files().add_filter("audio", &decode::EXTENSIONS);

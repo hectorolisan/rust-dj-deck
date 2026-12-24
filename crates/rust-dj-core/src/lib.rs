@@ -9,6 +9,7 @@ pub mod engine;
 pub mod jobs;
 pub mod library;
 pub mod output;
+pub mod stems;
 
 pub use dsp::FX_NAMES;
 

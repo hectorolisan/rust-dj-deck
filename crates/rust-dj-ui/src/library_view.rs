@@ -28,6 +28,7 @@ pub struct Playing {
 
 pub enum Action {
     Load(usize, i64),
+    Remove(i64),
     AddFiles,
     AddFolder,
 }
@@ -401,8 +402,7 @@ impl LibraryView {
                         "Remove from library (keeps the file)",
                     );
                     if ui.button(forget).clicked() {
-                        result = library.remove(row.id);
-                        changed = true;
+                        action = Some(Action::Remove(row.id));
                     }
                 });
             }

@@ -10,7 +10,9 @@ use rust_dj_core::analysis::{Column, Key, tap_bpm};
 use rust_dj_core::controller::{PAD_STEMS, Panel, next_target};
 use rust_dj_core::deck::{Curve, Grid, HOT_CUES, MAX_MOTOR, Motor, STEMS};
 use rust_dj_core::engine::{DeckCommand as C, DeckState, Remote};
+use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
+use rust_dj_core::stems::Progress;
 use std::time::Instant;
 
 pub const STEM_COLORS: [&str; STEMS] = ["orange", "violet", "emerald", "pink"];
@@ -202,11 +204,11 @@ impl DeckView {
         &mut self,
         ui: &mut egui::Ui,
         p: &Palette,
-        remote: &Remote,
         deck: usize,
-        library: &Library,
+        jobs: &Jobs,
         panel: &Panel,
     ) -> rust_dj_core::Result<bool> {
+        let (remote, library) = (&*jobs.remote, &*jobs.library);
         let state = &remote.state.decks[deck];
         let color = deck_color(p, deck);
         let mut changed = Ok(false);
@@ -229,6 +231,9 @@ impl DeckView {
                         changed = self.grid_menu(ui, remote, deck, library);
                     });
                     ui.menu_button(t("Motor", "Motor"), |ui| motor(ui, state, &send));
+                    if let Some(id) = state.track().filter(|_| !state.has_stems.get()) {
+                        prepare(ui, p, jobs, id);
+                    }
                 });
             });
             tempo(ui, p, state, panel, &send);
@@ -424,6 +429,31 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
             }
         });
     }
+}
+
+/// Asks for the stems and tells how they go.
+fn prepare(ui: &mut egui::Ui, p: &Palette, jobs: &Jobs, id: i64) {
+    let percent = |v: f32| format!("{:.0}%", v * 100.0);
+    let text = match jobs.separating(id) {
+        None => {
+            let help = t(
+                "Separa voz, melodía, bajo y batería. La primera vez descarga el modelo (166 MB)",
+                "Splits vocals, melody, bass and drums. The first time it downloads the model (166 MB)",
+            );
+            if ui
+                .button(t("Preparar stems", "Prepare stems"))
+                .on_hover_text(help)
+                .clicked()
+            {
+                jobs.separate(id);
+            }
+            return;
+        }
+        Some(Progress::Waiting) => t("Stems en cola", "Stems queued").into(),
+        Some(Progress::Downloading(v)) => format!("{} {}", t("Descargando modelo", "Downloading model"), percent(v)),
+        Some(Progress::Separating(v)) => format!("Stems {}", percent(v)),
+    };
+    ui.label(RichText::new(text).small().color(p.brand));
 }
 
 fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {

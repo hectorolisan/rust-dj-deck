@@ -5,15 +5,17 @@ use crate::deck::Track;
 use crate::decode;
 use crate::engine::{DECKS, DeckCommand, Remote};
 use crate::library::{self, Library};
-use std::path::PathBuf;
+use crate::stems::{Cache, Progress, Separator};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 pub struct Jobs {
-    library: Arc<Library>,
-    remote: Arc<Remote>,
+    pub library: Arc<Library>,
+    pub remote: Arc<Remote>,
     /// Counts the loads of each deck: a slow one that is no longer wanted is dropped.
     loads: [AtomicU64; DECKS],
     /// Goes up when the library changes.
@@ -21,11 +23,17 @@ pub struct Jobs {
     busy: AtomicBool,
     wake: Mutex<Sender<()>>,
     errors: Mutex<Vec<String>>,
+    cache: Cache,
+    to_separate: Mutex<Sender<i64>>,
+    /// Tracks whose stems are on the way.
+    separating: Mutex<HashMap<i64, Progress>>,
 }
 
 impl Jobs {
-    pub fn new(library: Arc<Library>, remote: Arc<Remote>) -> Arc<Self> {
+    /// `data` is the folder for the stems and their model.
+    pub fn new(library: Arc<Library>, remote: Arc<Remote>, data: &Path) -> Arc<Self> {
         let (wake, sleep) = channel();
+        let (to_separate, separations) = channel();
         let jobs = Arc::new(Self {
             library,
             remote,
@@ -34,6 +42,9 @@ impl Jobs {
             busy: AtomicBool::new(false),
             wake: Mutex::new(wake),
             errors: Default::default(),
+            cache: Cache(data.join("stems")),
+            to_separate: Mutex::new(to_separate),
+            separating: Default::default(),
         });
         let worker = jobs.clone();
         thread::spawn(move || {
@@ -44,6 +55,8 @@ impl Jobs {
                 }
             }
         });
+        let (worker, models) = (jobs.clone(), data.join("models"));
+        thread::spawn(move || worker.separate_all(&separations, &models));
         jobs
     }
 
@@ -142,6 +155,10 @@ impl Jobs {
             return Ok(());
         }
         self.remote.deck(deck, DeckCommand::Load(Some(track.clone())));
+        // A cache that cannot be read is made again by the user, the track plays anyway.
+        if let Some(stems) = self.cache.read(&row.path, track.audio.seconds())? {
+            self.remote.deck(deck, DeckCommand::Stems(id, Arc::new(stems)));
+        }
         if row.seconds.is_none() {
             // It can play already; the grid comes when it is ready.
             let analysis = analysis::analyze(&track.audio);
@@ -150,5 +167,63 @@ impl Jobs {
             self.remote.deck(deck, DeckCommand::Grid(id, analysis.grid));
         }
         Ok(())
+    }
+
+    /// Makes the stems of a track, and puts them on the decks that have it.
+    pub fn separate(&self, id: i64) {
+        let mut separating = self.separating.lock().unwrap();
+        if separating.contains_key(&id) {
+            return;
+        }
+        separating.insert(id, Progress::Waiting);
+        let _ = self.to_separate.lock().unwrap().send(id);
+    }
+
+    pub fn separating(&self, id: i64) -> Option<Progress> {
+        self.separating.lock().unwrap().get(&id).copied()
+    }
+
+    /// Forgets a track and its stems. The file stays.
+    pub fn remove(&self, id: i64) -> crate::Result<()> {
+        self.cache.remove(&self.library.track(id)?.path)?;
+        self.library.remove(id)?;
+        self.touch();
+        Ok(())
+    }
+
+    fn separate_all(&self, queue: &Receiver<i64>, models: &Path) {
+        let mut separator = None;
+        while let Ok(first) = queue.recv() {
+            let mut next = Some(first);
+            while let Some(id) = next {
+                if let Err(e) = self.separate_now(&mut separator, models, id) {
+                    self.fail(format!("stems: {e}"));
+                }
+                self.separating.lock().unwrap().remove(&id);
+                next = queue.try_recv().ok();
+            }
+            if let Some(separator) = &mut separator {
+                separator.rest();
+            }
+        }
+    }
+
+    fn separate_now(&self, separator: &mut Option<Separator>, models: &Path, id: i64) -> crate::Result<()> {
+        let path = self.library.track(id)?.path;
+        let audio = decode::decode(&path)?;
+        let separator = match separator {
+            Some(separator) => separator,
+            None => separator.insert(Separator::new(models)?),
+        };
+        let stems = separator.run(&audio, |p| {
+            self.separating.lock().unwrap().insert(id, p);
+        })?;
+        // They sound even if the disk is full.
+        let saved = self.cache.save(&path, &stems);
+        let stems = Arc::new(stems);
+        for deck in 0..DECKS {
+            self.remote.deck(deck, DeckCommand::Stems(id, stems.clone()));
+        }
+        saved
     }
 }
