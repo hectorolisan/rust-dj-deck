@@ -21,10 +21,10 @@ pub const GAP: f32 = 6.0;
 /// Width of the tempo fader.
 const TEMPO: f32 = 44.0;
 /// Height of the transport, and of the rows under it.
-const TRANSPORT: f32 = 46.0;
-const ROW: f32 = 32.0;
+const TRANSPORT: f32 = 52.0;
+const ROW: f32 = 40.0;
 /// Rows from the transport down, with their gaps.
-const ROWS: f32 = TRANSPORT + 5.0 * (ROW + GAP);
+const ROWS: f32 = TRANSPORT + 4.0 * (ROW + GAP);
 /// The same for both decks and the mixer, with a track or without it.
 pub const HEIGHT: f32 = 40.0 + 34.0 + 2.0 * GAP + ROWS;
 
@@ -249,10 +249,6 @@ impl DeckView {
                 hot_cues(ui, p, state, &send);
                 stems(ui, p, state, jobs, &send);
                 effects(ui, p, state, &send);
-                let platter = Pad::new("Motor", p.brand, false).show(ui, cell(ui, 1, ROW));
-                Popup::menu(&platter)
-                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| motor(ui, state, &send));
             });
             tempo(ui, p, state, panel, &send);
         });
@@ -341,7 +337,7 @@ fn held(ui: &egui::Ui, response: &egui::Response, send: impl Fn(bool)) {
 
 fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, 4, TRANSPORT);
+        let size = cell(ui, 3, TRANSPORT);
         let loaded = state.track().is_some();
         let cue = Pad::new("CUE", p.tint("orange"), loaded && !state.playing.get()).enabled(loaded);
         let cue = cue.show(ui, size);
@@ -349,10 +345,6 @@ fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, 
         let play = Pad::new("PLAY", p.tint("green"), state.playing.get()).enabled(loaded);
         if play.show(ui, size).clicked() {
             send(C::PlayPause);
-        }
-        let brake = Pad::new("BRAKE", p.tint("red"), state.braking.get()).enabled(loaded);
-        if brake.show(ui, size).clicked() {
-            send(C::Brake);
         }
         if Pad::new("SYNC", color, state.synced.get()).show(ui, size).clicked() {
             send(C::Sync);
@@ -364,16 +356,21 @@ fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
         let size = cell(ui, 5, ROW);
         let color = p.tint("green");
-        let label = format!("LOOP {}", widgets::beats(state.loop_beats.get()));
+        let beats = state.loop_beats.get();
+        let length = format!(
+            "{} {}",
+            widgets::beats(beats),
+            if beats > 1.0 { "beats" } else { "beat" }
+        );
         let pads = [
-            ("IN", false, C::LoopIn),
-            ("OUT", false, C::LoopOut),
-            ("1/2", false, C::ScaleLoop(0.5)),
-            (label.as_str(), state.looping.get(), C::ToggleLoop),
-            ("X2", false, C::ScaleLoop(2.0)),
+            ("LOOP", length.as_str(), state.looping.get(), C::ToggleLoop),
+            ("1/2", "", false, C::ScaleLoop(0.5)),
+            ("X2", "", false, C::ScaleLoop(2.0)),
+            ("IN", "", false, C::LoopIn),
+            ("OUT", "", false, C::LoopOut),
         ];
-        for (text, on, command) in pads {
-            if Pad::new(text, color, on).show(ui, size).clicked() {
+        for (text, note, on, command) in pads {
+            if Pad::new(text, color, on).note(note).show(ui, size).clicked() {
                 send(command);
             }
         }
@@ -473,8 +470,9 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C))
     });
 }
 
-/// Vinyl brake and spin-up.
-fn motor(ui: &mut egui::Ui, state: &DeckState, send: &impl Fn(C)) {
+/// Vinyl brake and spin-up of a deck, for the settings.
+pub fn motor(ui: &mut egui::Ui, remote: &Remote, deck: usize) {
+    let state = &remote.state.decks[deck];
     let old = state.motor();
     let mut new = old;
     let slider = |ui: &mut egui::Ui, label: &str, seconds: &mut f32| {
@@ -500,7 +498,7 @@ fn motor(ui: &mut egui::Ui, state: &DeckState, send: &impl Fn(C)) {
         }
     });
     if new != old {
-        send(C::Motor(new));
+        remote.deck(deck, C::Motor(new));
     }
 }
 
@@ -518,18 +516,10 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
             FontId::proportional(10.0),
             p.muted,
         );
-        let size = vec2(TEMPO, ROWS - 12.0 - ROW - 2.0 * GAP);
+        let size = vec2(TEMPO, ROWS - 12.0 - GAP);
         if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size) {
             send(C::Tempo(1.0 + (0.5 - f64::from(v)) * 2.0 * range));
         }
-        ui.horizontal(|ui| {
-            let size = cell(ui, 2, ROW);
-            for (text, seconds) in [("-", -0.01), ("+", 0.01)] {
-                if Pad::new(text, p.brand, false).show(ui, size).clicked() {
-                    send(C::Nudge(seconds));
-                }
-            }
-        });
     });
 }
 

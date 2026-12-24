@@ -28,6 +28,8 @@ pub fn field(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, widt
 /// Button that lights up in its own color.
 pub struct Pad<'a> {
     pub text: &'a str,
+    /// Small line under the text.
+    pub note: &'a str,
     pub color: Color32,
     pub on: bool,
     pub enabled: bool,
@@ -38,6 +40,7 @@ impl<'a> Pad<'a> {
     pub fn new(text: &'a str, color: Color32, on: bool) -> Self {
         Self {
             text,
+            note: "",
             color,
             on,
             enabled: true,
@@ -48,6 +51,11 @@ impl<'a> Pad<'a> {
     /// Tinted instead of filled when it is on, for what is on most of the time.
     pub fn soft(mut self) -> Self {
         self.soft = true;
+        self
+    }
+
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = note;
         self
     }
 
@@ -77,13 +85,15 @@ impl<'a> Pad<'a> {
         if response.has_focus() {
             painter.rect_stroke(rect, 6, Stroke::new(2.0, p.fg), egui::StrokeKind::Inside);
         }
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            self.text,
-            FontId::proportional(11.0),
-            text,
-        );
+        let lines = if self.note.is_empty() {
+            [(self.text, 11.0, 0.0), ("", 9.0, 0.0)]
+        } else {
+            [(self.text, 11.0, -6.0), (self.note, 9.0, 7.0)]
+        };
+        for (line, size, y) in lines {
+            let at = rect.center() + vec2(0.0, y);
+            painter.text(at, Align2::CENTER_CENTER, line, FontId::proportional(size), text);
+        }
         response
     }
 }
@@ -148,6 +158,17 @@ pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, 
     }
     let turned = -response.drag_delta().y / 150.0;
     (turned != 0.0).then(|| (value + turned).clamp(0.0, 1.0))
+}
+
+/// Headphones, as printed on the board. The fonts do not have them.
+pub fn headphones(ui: &egui::Ui, center: Pos2, color: Color32) {
+    let painter = ui.painter();
+    let band = arc(center + vec2(0.0, 1.0), 6.0, PI, 2.0 * PI);
+    painter.add(Shape::line(band, Stroke::new(1.5, color)));
+    for side in [-1.0, 1.0] {
+        let cup = Rect::from_center_size(center + vec2(side * 5.0, 3.5), vec2(3.5, 6.0));
+        painter.rect_filled(cup, 1, color);
+    }
 }
 
 /// Fader from 0 to 1, across the longest side of `size`. Double click goes to `home`. Returns the new value.

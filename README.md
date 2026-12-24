@@ -22,7 +22,7 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 | Part | What it does |
 | --- | --- |
 | Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 4 hot cues, beat loops, scratch and pitch bend |
-| Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve |
+| Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
 | Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader, headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |

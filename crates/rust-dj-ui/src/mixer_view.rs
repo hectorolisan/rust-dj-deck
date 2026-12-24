@@ -50,7 +50,12 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     }
     let place = Rect::from_center_size(cell(area, fader, 3).center(), vec2(52.0, 24.0));
     let pfl = widgets::at(ui, place, layout, |ui| {
-        Pad::new("PFL", p.tint("amber"), state.pfl.get()).show(ui, place.size())
+        let (color, on) = (p.tint("amber"), state.pfl.get());
+        let pad = Pad::new("", color, on).show(ui, place.size());
+        let label = t("Auriculares", "Headphones");
+        pad.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+        widgets::headphones(ui, place.center(), if on { widgets::contrast(color) } else { p.fg });
+        pad
     });
     if pfl
         .on_hover_text(t("Escuchar en los auriculares", "Listen on the headphones"))

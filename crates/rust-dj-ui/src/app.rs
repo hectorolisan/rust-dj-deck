@@ -302,6 +302,10 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let saved = settings::show(ui, p, &mut self.look, &self.library);
         self.check(saved);
+        for d in 0..DECKS {
+            ui.label(format!("{} {}", t("Freno de vinilo, deck", "Vinyl brake, deck"), d + 1));
+            ui.push_id(("motor", d), |ui| deck_view::motor(ui, &self.remote, d));
+        }
         ui.label(t("Recorrido del tempo", "Tempo range"));
         ui.horizontal(|ui| {
             for range in TEMPO_RANGES {
