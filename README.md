@@ -1,0 +1,115 @@
+# Rust DJ Deck
+
+Open source DJ software written in Rust: two decks, mixer, effects, sampler, stems and a music library, made to be played with the Hercules DJControl Inpulse 200 MK2.
+
+- **Rust** — engine and interface in a single native binary for Windows, macOS and Linux
+- **egui / eframe** — immediate-mode UI rendered with OpenGL (`glow`)
+- **cpal** — audio output (WASAPI, CoreAudio, ALSA)
+- **midir** — controls and lights of the controller, plug it in at any time
+- **symphonia** — MP3, WAV, FLAC and OGG
+- **rtrb** — lock-free queues to the audio thread, which never allocates or waits
+- **rustfft** — tempo, beat grid, key and waveform analysis
+- **ONNX Runtime + HT-Demucs** — stem separation on the processor
+- **SQLite** — tracks, hot cues, playlists and settings
+- **Geist** — Geist, Geist Mono and Geist Pixel fonts embedded in the binary
+- **Clippy + rustfmt** — linting and formatting
+- **cargo test** — unit tests of the logic
+
+![cover](./public/cover.webp)
+
+## Features
+
+| Part | What it does |
+| --- | --- |
+| Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 8 hot cues, beat loops, scratch and pitch bend |
+| Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve |
+| Mixer | Gain, 3-band EQ, filter, volume, crossfader with sharp cut, headphones cue and master limiter |
+| Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
+| Stems | Vocals, melody, bass and drums: mute, solo and volume, plus acapella and instrumental buttons |
+| Sampler | 8 one-shot pads |
+| Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green |
+| Assistant | Shows only the tracks that match the one playing in key and tempo |
+
+Each track is analyzed once. Stems are made when you ask for them: the first time it downloads the model (166 MB,
+MIT), and a track takes about a third of its length on a recent laptop and around 5 GB of memory while it works. They are
+kept as WAV (about 40 MB per minute) and removed with the track.
+
+## Audio output
+
+It plays through the default output of the system and follows it when it changes. To hear the cue in the headphones
+of the controller, pick its sound card in **Ajustes → Salida de audio**: outputs with four channels send the master to
+1-2 and the headphones to 3-4.
+
+## Hercules DJControl Inpulse 200 MK2
+
+It needs no setup. Every control works, and the lights follow the software.
+
+| Control | Alone | With SHIFT |
+| --- | --- | --- |
+| PLAY | Play / pause | Play again from the cue |
+| CUE | Cue (hold to listen) | Go to the start |
+| SYNC | Follow the other deck | Original tempo |
+| LOOP | 4-beat loop on / off | Vinyl mode on / off (starts on) |
+| 1/2, X2 | Halve or double the loop | Loop in, loop out |
+| Headphones | Cue the deck | Vinyl brake |
+| Wheel | Bend the pitch, scratch from the top in vinyl mode | Move fast through the track |
+| Browser knob | Move through the list; press to switch between tracks and playlists | Jump 10 tracks; press to expand the library |
+| LOAD | Load the selected track | Unload the deck |
+| ASSISTANT | Only tracks that match | |
+| HOT CUE pads | Set or play cues 1-4 | Delete them |
+| STEMS pads | Mute vocals, melody, bass, drums | Solo |
+| FX pads | Echo, reverb, crush; the fourth picks the stem | Only while held |
+| SAMPLER pads | Play | Stop |
+
+The beatmatch guide lights point at the way to move the tempo fader and the wheel.
+
+## Keyboard
+
+| | Load | Cue | Play | Sync |
+| --- | --- | --- | --- | --- |
+| Deck A | `Z` | `X` | `C` | `V` |
+| Deck B | `B` | `N` | `M` | `,` |
+
+`↑` `↓` move through the tracks and `Ctrl+F` searches.
+
+## Project Structure
+
+```
+rust-dj-deck/
+├── crates/
+│   ├── rust-dj-core/        # engine, no interface
+│   │   ├── src/
+│   │   │   ├── engine.rs    # audio callback, mixer, commands and state
+│   │   │   ├── deck.rs      # playback, loops, cues, scratch and vinyl brake
+│   │   │   ├── dsp.rs       # EQ, filter, effects and limiter
+│   │   │   ├── output.rs    # sound card
+│   │   │   ├── decode.rs    # audio files and tags
+│   │   │   ├── analysis.rs  # tempo, grid, key and waveform
+│   │   │   ├── stems.rs     # stem separation and its cache
+│   │   │   ├── library.rs   # SQLite
+│   │   │   ├── jobs.rs      # background work
+│   │   │   └── controller/  # MIDI and the Inpulse 200 MK2 mapping
+│   │   └── tests/           # the audio callback never allocates
+│   └── rust-dj-ui/          # app
+│       ├── assets/fonts/    # Geist fonts (OFL)
+│       └── src/             # decks, waves, mixer, library, settings and theme
+└── public/                  # cover
+```
+
+## Available Scripts
+
+| Command | Action |
+| --- | --- |
+| `cargo run --release` | Run the app |
+| `cargo build --release` | Build the binary |
+| `cargo fmt` | Format |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lint |
+| `cargo test --workspace` | Unit tests |
+
+Linux needs `libasound2-dev`.
+
+---
+
+Developed by Héctor Olivares Sánchez.
+
+Inspired by [Mixxx](https://github.com/mixxxdj/mixxx).
