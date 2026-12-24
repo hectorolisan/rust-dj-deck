@@ -2166,6 +2166,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "rtrb",
+ "rustfft",
  "symphonia",
 ]
 
