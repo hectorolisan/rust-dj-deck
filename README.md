@@ -17,6 +17,15 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 
 ![cover](./public/cover.webp)
 
+## Install
+
+Download the binary for your system from [Releases](https://github.com/hectorolisan/rust-dj-deck/releases). They are not signed,
+so the system warns the first time, and each one has a `.sha256` file to check the download.
+
+- **Windows** — needs the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most computers already have
+- **macOS** (Apple silicon) — `chmod +x rust-dj-deck-macos-aarch64 && xattr -d com.apple.quarantine rust-dj-deck-macos-aarch64`
+- **Linux** — `chmod +x rust-dj-deck-linux-x86_64`
+
 ## Features
 
 | Part | What it does |
@@ -39,7 +48,7 @@ If the tempo or the beat of a track is wrong, click its BPM to correct them.
 ## Audio output
 
 It plays through the default output of the system and follows it when it changes. To hear the cue in the headphones
-of the controller, pick its sound card in **Ajustes → Salida de audio**: outputs with four channels send the master to
+of the controller, pick its sound card in **Settings → Audio output**: outputs with four channels send the master to
 1-2 and the headphones to 3-4.
 
 ## Hercules DJControl Inpulse 200 MK2

@@ -21,6 +21,9 @@ On Windows build from PowerShell: Git Bash's `/usr/bin/link` shadows MSVC `link.
 CI: `.github/workflows/ci.yml` runs fmt, clippy and tests on Ubuntu, Windows and macOS on push to `main` and PRs. Actions are
 pinned to commit SHAs with a version comment. No Dependabot: dependencies are updated by hand.
 
+Release: set the version in `Cargo.toml`, wait for CI on `main` and push a `v*` tag. `.github/workflows/release.yml` makes a draft, builds
+the three binaries with their `.sha256` and publishes it when all of them are in.
+
 ## Architecture
 
 `rust-dj-core` knows nothing of the interface. `rust-dj-ui` and the controller are two equal clients of the engine: both send
