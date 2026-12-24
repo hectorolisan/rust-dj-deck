@@ -1,0 +1,253 @@
+//! Painted controls of the decks and the mixer.
+
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
+use std::f32::consts::{FRAC_PI_4, PI};
+
+pub fn card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(12)
+        .inner_margin(10)
+        .show(ui, add)
+        .inner
+}
+
+/// Text field in the look of the cards.
+pub fn field(ui: &mut egui::Ui, p: &Palette, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(egui::RichText::new(hint).color(p.muted))
+            .background_color(p.card)
+            .margin(egui::Margin::symmetric(8, 4))
+            .desired_width(width),
+    )
+}
+
+/// Button that lights up in its own color.
+pub struct Pad<'a> {
+    pub text: &'a str,
+    pub color: Color32,
+    pub on: bool,
+    pub enabled: bool,
+}
+
+impl<'a> Pad<'a> {
+    pub fn new(text: &'a str, color: Color32, on: bool) -> Self {
+        Self {
+            text,
+            color,
+            on,
+            enabled: true,
+        }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Reports the press and the release too: CUE plays while it is held.
+    pub fn show(self, ui: &mut egui::Ui, size: Vec2) -> egui::Response {
+        let sense = if self.enabled { Sense::click() } else { Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, self.enabled, self.on, self.text));
+        let p = theme::palette(ui.ctx().theme());
+        let held = response.is_pointer_button_down_on();
+        let (fill, text) = match (self.on, self.enabled) {
+            (true, _) => (self.color, contrast(self.color)),
+            (false, true) if held => (self.color.gamma_multiply(0.45), p.fg),
+            (false, true) if response.hovered() => (self.color.gamma_multiply(0.22), p.fg),
+            (false, true) => (self.color.gamma_multiply(0.10), p.fg),
+            (false, false) => (Color32::TRANSPARENT, p.muted.gamma_multiply(0.5)),
+        };
+        let edge = if self.enabled {
+            self.color.gamma_multiply(0.6)
+        } else {
+            p.border
+        };
+        let painter = ui.painter();
+        painter.rect(rect, 6, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        if response.has_focus() {
+            painter.rect_stroke(rect, 6, Stroke::new(2.0, p.fg), egui::StrokeKind::Inside);
+        }
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            self.text,
+            FontId::proportional(11.0),
+            text,
+        );
+        response
+    }
+}
+
+/// Black or white, whatever reads better on `color`.
+pub fn contrast(color: Color32) -> Color32 {
+    let luma = 0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    if luma > 140.0 { Color32::BLACK } else { Color32::WHITE }
+}
+
+fn arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
+    (0..=24)
+        .map(|i| center + radius * Vec2::angled(from + (to - from) * i as f32 / 24.0))
+        .collect()
+}
+
+/// Knob from 0 to 1, neutral in the middle. Drag to turn, double click to reset. Returns the new value.
+pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, color: Color32) -> Option<f32> {
+    const RADIUS: f32 = 14.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 46.0), Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), label));
+    let center = pos2(rect.center().x, rect.top() + RADIUS + 3.0);
+    let angle = |v: f32| 3.0 * FRAC_PI_4 + v * 1.5 * PI;
+    let painter = ui.painter();
+    painter.add(Shape::line(
+        arc(center, RADIUS, angle(0.0), angle(1.0)),
+        Stroke::new(3.0, p.border),
+    ));
+    if (value - 0.5).abs() > 0.004 {
+        painter.add(Shape::line(
+            arc(center, RADIUS, angle(0.5), angle(value)),
+            Stroke::new(3.0, color),
+        ));
+    }
+    let hand = Vec2::angled(angle(value));
+    let ink = if response.hovered() || response.dragged() {
+        p.fg
+    } else {
+        p.muted
+    };
+    painter.line_segment(
+        [center + hand * 4.0, center + hand * (RADIUS - 3.0)],
+        Stroke::new(2.0, ink),
+    );
+    painter.text(
+        rect.center_bottom(),
+        Align2::CENTER_BOTTOM,
+        label,
+        FontId::proportional(10.0),
+        p.muted,
+    );
+    if response.double_clicked() {
+        return Some(0.5);
+    }
+    let turned = -response.drag_delta().y / 150.0;
+    (turned != 0.0).then(|| (value + turned).clamp(0.0, 1.0))
+}
+
+/// Fader from 0 to 1, across the longest side of `size`. Double click goes to `home`. Returns the new value.
+pub fn fader(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, size: Vec2) -> Option<f32> {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), label));
+    let upright = size.y > size.x;
+    let cap = if upright {
+        vec2(size.x.min(24.0), 10.0)
+    } else {
+        vec2(10.0, size.y.min(24.0))
+    };
+    let travel = rect.shrink2(cap / 2.0);
+    let painter = ui.painter();
+    let at = if upright {
+        painter.line_segment(
+            [travel.center_top(), travel.center_bottom()],
+            Stroke::new(3.0, p.border),
+        );
+        pos2(travel.center().x, travel.bottom() - value * travel.height())
+    } else {
+        painter.line_segment(
+            [travel.left_center(), travel.right_center()],
+            Stroke::new(3.0, p.border),
+        );
+        pos2(travel.left() + value * travel.width(), travel.center().y)
+    };
+    let active = response.hovered() || response.dragged();
+    let handle = Rect::from_center_size(at, cap);
+    painter.rect(
+        handle,
+        3,
+        if active { p.fg } else { p.muted },
+        Stroke::new(1.0, p.border),
+        egui::StrokeKind::Inside,
+    );
+    if response.double_clicked() {
+        return Some(home);
+    }
+    let to = response.interact_pointer_pos().filter(|_| response.dragged())?;
+    let v = if upright {
+        (travel.bottom() - to.y) / travel.height()
+    } else {
+        (to.x - travel.left()) / travel.width()
+    };
+    Some(v.clamp(0.0, 1.0))
+}
+
+/// Upright level meter, in decibels.
+pub fn meter(ui: &mut egui::Ui, p: &Palette, peak: f32, size: Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2, p.border);
+    let level = level(peak);
+    // Green up to -9 dB, yellow up to -1.5 dB, red above.
+    let steps = [(0.0, 0.8, "green"), (0.8, 0.967, "yellow"), (0.967, 1.0, "red")];
+    for (from, to, color) in steps {
+        if level > from {
+            let top = rect.bottom() - rect.height() * level.min(to);
+            let bottom = rect.bottom() - rect.height() * from;
+            let bar = Rect::from_min_max(pos2(rect.left(), top), pos2(rect.right(), bottom));
+            painter.rect_filled(bar, CornerRadius::ZERO, p.tint(color));
+        }
+    }
+}
+
+/// -45 dB is empty and full scale is full.
+fn level(peak: f32) -> f32 {
+    (1.0 + 20.0 * peak.max(1e-6).log10() / 45.0).clamp(0.0, 1.0)
+}
+
+/// `3:07.4`, or `3:07` without tenths.
+pub fn time(seconds: f64, tenths: bool) -> String {
+    let t = (seconds.max(0.0) * 10.0) as u64;
+    let (minutes, seconds, tenth) = (t / 600, t / 10 % 60, t % 10);
+    if tenths {
+        format!("{minutes}:{seconds:02}.{tenth}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// `1/4`, `16`...
+pub fn beats(n: f64) -> String {
+    if n < 1.0 {
+        format!("1/{}", (1.0 / n).round())
+    } else {
+        format!("{n}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats() {
+        assert_eq!(time(187.45, true), "3:07.4");
+        assert_eq!(time(59.99, false), "0:59");
+        assert_eq!(time(-1.0, false), "0:00");
+        assert_eq!([0.125, 1.0, 16.0].map(beats), ["1/8", "1", "16"]);
+    }
+
+    #[test]
+    fn meter_scale() {
+        assert_eq!(level(0.0), 0.0);
+        assert_eq!(level(1.0), 1.0);
+        assert!((level(10f32.powf(-9.0 / 20.0)) - 0.8).abs() < 1e-3);
+    }
+
+    #[test]
+    fn text_reads_on_any_pad() {
+        assert_eq!(contrast(Color32::YELLOW), Color32::BLACK);
+        assert_eq!(contrast(Color32::DARK_BLUE), Color32::WHITE);
+    }
+}

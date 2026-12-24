@@ -1,6 +1,7 @@
 use crate::i18n::{self, t};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Sense, Stroke, vec2};
+use rust_dj_core::library::Library;
 
 /// Look of the app. Empty strings follow the OS.
 #[derive(Clone, Default, PartialEq)]
@@ -11,6 +12,20 @@ pub struct Look {
 }
 
 impl Look {
+    pub fn load(library: &Library) -> Self {
+        Self {
+            theme: library.setting("theme"),
+            accent: library.setting("accent"),
+            lang: library.setting("lang"),
+        }
+    }
+
+    fn save(&self, library: &Library) -> rust_dj_core::Result<()> {
+        library.set_setting("theme", &self.theme)?;
+        library.set_setting("accent", &self.accent)?;
+        library.set_setting("lang", &self.lang)
+    }
+
     pub fn apply(&self, ctx: &egui::Context) {
         i18n::set(i18n::resolve(&self.lang));
         theme::set_accent(theme::accent_index(&self.accent));
@@ -28,7 +43,7 @@ fn theme_label(key: &str) -> &'static str {
 }
 
 /// Theme, accent and language pickers.
-pub fn show(ui: &mut egui::Ui, p: &Palette, look: &mut Look) {
+pub fn show(ui: &mut egui::Ui, p: &Palette, look: &mut Look, library: &Library) -> rust_dj_core::Result<()> {
     let before = look.clone();
     ui.label(t("Tema", "Theme"));
     ui.horizontal(|ui| {
@@ -59,5 +74,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, look: &mut Look) {
     });
     if *look != before {
         look.apply(ui.ctx());
+        look.save(library)?;
     }
+    Ok(())
 }

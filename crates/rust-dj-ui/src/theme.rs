@@ -15,7 +15,6 @@ pub struct Palette {
 }
 
 impl Palette {
-    #[allow(dead_code)]
     /// Named color of `ACCENTS`, for things that keep their own color (stems, hot cues, waveform).
     pub fn tint(&self, name: &str) -> Color32 {
         let theme = if self.dark { Theme::Dark } else { Theme::Light };

@@ -2,9 +2,14 @@
 
 mod app;
 mod credit;
+mod deck_view;
 mod i18n;
+mod library_view;
+mod mixer_view;
 mod settings;
 mod theme;
+mod wave;
+mod widgets;
 
 use eframe::egui;
 
@@ -12,9 +17,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Rust DJ Deck")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([1000.0, 640.0]),
+            .with_inner_size([1360.0, 900.0])
+            .with_min_inner_size([1100.0, 720.0]),
         ..Default::default()
     };
-    eframe::run_native("rust-dj-deck", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("rust-dj-deck", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)?))))
 }

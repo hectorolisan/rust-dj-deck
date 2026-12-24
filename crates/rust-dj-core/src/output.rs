@@ -90,8 +90,11 @@ fn build<T: SizedSample + FromSample<f32>>(
 }
 
 impl Output {
-    pub fn open(wanted: &str) -> Result<Self> {
-        let rate = pick(wanted)?.default_output_config()?.sample_rate();
+    /// Without a working device it stays silent until `switch` finds one.
+    pub fn open(wanted: &str) -> Self {
+        let rate = pick(wanted)
+            .and_then(|d| Ok(d.default_output_config()?.sample_rate()))
+            .unwrap_or(44_100);
         let (engine, remote) = Engine::new(rate);
         let mut output = Self {
             engine: Arc::new(Mutex::new(engine)),
@@ -102,8 +105,9 @@ impl Output {
             name: String::new(),
             channels: 0,
         };
-        output.switch(wanted)?;
-        Ok(output)
+        // `lost` tells the failure.
+        let _ = output.switch(wanted);
+        output
     }
 
     /// Moves the sound to another device.
