@@ -275,7 +275,10 @@ impl App {
                 }
                 // Not in the memory of egui, which has room for a single popup: the selector inside needs it.
                 let mut open = self.settings_open;
-                let margin = egui::Margin { bottom: 4, ..14.into() };
+                let margin = egui::Margin {
+                    bottom: 10,
+                    ..14.into()
+                };
                 let frame = egui::Frame::popup(ui.style()).inner_margin(margin).corner_radius(12);
                 Popup::menu(&button)
                     .open_bool(&mut open)
@@ -342,6 +345,7 @@ impl App {
                 self.check(saved);
             }
         });
+        credit::show(ui, p);
     }
 
     fn cockpit(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -452,7 +456,6 @@ impl eframe::App for App {
         }
         let p = theme::palette(ui.ctx().theme());
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &p));
-        egui::Panel::bottom("credit").show(ui, |ui| credit::show(ui, &p));
         egui::CentralPanel::default().show(ui, |ui| {
             if !self.expanded {
                 self.cockpit(ui, &p);
