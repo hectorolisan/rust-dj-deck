@@ -1,0 +1,721 @@
+//! The mixer that runs in the audio callback, and the `Remote` that everything else uses to drive it.
+//! The callback never locks, allocates or frees: commands come in and old sounds go out through lock-free queues.
+
+use crate::deck::{Audio, Deck, Grid, HOT_CUES, STEMS, Stems, Track};
+use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+pub const DECKS: usize = 2;
+pub const SAMPLES: usize = 8;
+/// Beat length for the echo of a track without BPM.
+const DEFAULT_BEAT: f64 = 0.5;
+
+pub enum DeckCommand {
+    Load(Option<Arc<Track>>),
+    /// Stems of the track with this id, ignored if another one was loaded meanwhile.
+    Stems(i64, Arc<Stems>),
+    Grid(i64, Option<Grid>),
+    PlayPause,
+    Cue(bool),
+    Seek(f64),
+    HotCue(usize, bool),
+    ClearCue(usize),
+    ToggleLoop,
+    /// Changes the size of the loop by a factor.
+    ScaleLoop(f64),
+    LoopIn,
+    LoopOut,
+    Sync,
+    Tempo(f64),
+    Touch(bool),
+    Scratch(f64),
+    Nudge(f64),
+    /// Knobs go from 0 to 1 with the neutral position in the middle.
+    Trim(f32),
+    Eq(usize, f32),
+    Filter(f32),
+    Volume(f32),
+    Pfl,
+    Fx(usize, bool),
+    /// Next stem for the effects, after the last one comes the whole track.
+    FxTarget(Option<usize>),
+    Mute(usize, bool),
+    /// Only this stem, or all of them if it already was alone.
+    Solo(usize),
+    StemGain(usize, f32),
+}
+
+pub enum Command {
+    Deck(usize, DeckCommand),
+    /// 0 is the left deck, 1 the right one.
+    Crossfader(f32),
+    /// Crossfader for scratching: both decks at full volume except at the ends.
+    SharpCurve(bool),
+    Master(f32),
+    /// Headphones: 0 only the cued decks, 1 only the master.
+    CueMix(f32),
+    LoadSample(usize, Option<Arc<Audio>>),
+    PlaySample(usize),
+    StopSample(usize),
+}
+
+/// Sounds the callback is done with, freed elsewhere.
+#[expect(dead_code, reason = "only held to be dropped")]
+enum Trash {
+    Track(Arc<Track>),
+    Stems(Arc<Stems>),
+    Audio(Arc<Audio>),
+}
+
+#[derive(Default)]
+pub struct F64(AtomicU64);
+
+impl F64 {
+    pub fn get(&self) -> f64 {
+        f64::from_bits(self.0.load(Relaxed))
+    }
+
+    fn set(&self, v: f64) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct F32(AtomicU32);
+
+impl F32 {
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct Flag(AtomicBool);
+
+impl Flag {
+    pub fn get(&self) -> bool {
+        self.0.load(Relaxed)
+    }
+
+    fn set(&self, v: bool) {
+        self.0.store(v, Relaxed);
+    }
+}
+
+/// Optional times are NaN when missing.
+#[derive(Default)]
+pub struct DeckState {
+    /// 0 when empty.
+    track: AtomicU64,
+    pub position: F64,
+    pub seconds: F64,
+    pub playing: Flag,
+    pub tempo: F64,
+    pub synced: Flag,
+    bpm: F64,
+    first_beat: F64,
+    cues: [F64; HOT_CUES],
+    pub looping: Flag,
+    pub loop_beats: F64,
+    loop_start: F64,
+    loop_end: F64,
+    pub trim: F32,
+    pub eq: [F32; 3],
+    pub filter: F32,
+    pub volume: F32,
+    pub pfl: Flag,
+    pub fx: [Flag; FX],
+    fx_target: AtomicU32,
+    pub has_stems: Flag,
+    pub muted: [Flag; STEMS],
+    pub stem_gain: [F32; STEMS],
+    /// Peak of the last block, after the trim.
+    pub level: F32,
+}
+
+fn some(v: f64) -> Option<f64> {
+    (!v.is_nan()).then_some(v)
+}
+
+impl DeckState {
+    pub fn track(&self) -> Option<i64> {
+        Some(self.track.load(Relaxed) as i64).filter(|id| *id != 0)
+    }
+
+    pub fn grid(&self) -> Option<Grid> {
+        some(self.bpm.get()).map(|bpm| Grid {
+            bpm,
+            first: self.first_beat.get(),
+        })
+    }
+
+    pub fn cue(&self, slot: usize) -> Option<f64> {
+        some(self.cues[slot].get())
+    }
+
+    pub fn bounds(&self) -> Option<(f64, f64)> {
+        some(self.loop_start.get()).map(|start| (start, self.loop_end.get()))
+    }
+
+    pub fn fx_target(&self) -> Option<usize> {
+        Some(self.fx_target.load(Relaxed) as usize).filter(|t| *t < STEMS)
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub decks: [DeckState; DECKS],
+    pub crossfader: F32,
+    pub sharp_curve: Flag,
+    pub master: F32,
+    pub cue_mix: F32,
+    pub level: F32,
+    pub samples: [Flag; SAMPLES],
+}
+
+/// Handle to the engine, shared by the interface and the controller.
+pub struct Remote {
+    commands: Mutex<Producer<Command>>,
+    trash: Mutex<Consumer<Trash>>,
+    pub state: Arc<State>,
+}
+
+impl Remote {
+    pub fn send(&self, command: Command) {
+        // Full only when the audio is stopped: there is nobody to drive.
+        let _ = self.commands.lock().unwrap().push(command);
+    }
+
+    pub fn deck(&self, deck: usize, command: DeckCommand) {
+        self.send(Command::Deck(deck, command));
+    }
+
+    /// Frees the sounds the engine let go.
+    pub fn collect(&self) {
+        while self.trash.lock().unwrap().pop().is_ok() {}
+    }
+}
+
+/// Gain of a knob: silence, unity in the middle, `max` at the end.
+fn knob_gain(knob: f32, max: f32) -> f32 {
+    let k = knob.clamp(0.0, 1.0) * 2.0;
+    if k <= 1.0 { k * k } else { 1.0 + (k - 1.0) * (max - 1.0) }
+}
+
+/// Gains of both decks for a crossfader position from 0 to 1. Both play in full in the middle.
+fn crossfade(x: f32, sharp: bool) -> [f32; DECKS] {
+    if sharp {
+        const CUT: f32 = 0.04;
+        return [((1.0 - x) / CUT).min(1.0), (x / CUT).min(1.0)];
+    }
+    let (right, left) = (x * std::f32::consts::FRAC_PI_2).sin_cos();
+    [left, right].map(|g| (g * std::f32::consts::SQRT_2).min(1.0))
+}
+
+struct Channel {
+    deck: Deck,
+    synced: bool,
+    trim: f32,
+    trim_level: Smooth,
+    eq_knobs: [f32; 3],
+    eq: Eq,
+    filter: Filter,
+    volume: f32,
+    level: Smooth,
+    pfl: bool,
+    fx_on: [bool; FX],
+    fx_target: Option<usize>,
+    fx: Fx,
+    peak: f32,
+}
+
+impl Channel {
+    fn new(rate: f32) -> Self {
+        Self {
+            deck: Deck::new(rate),
+            synced: false,
+            trim: 0.5,
+            trim_level: Smooth::new(1.0, 5.0, rate),
+            eq_knobs: [0.5; 3],
+            eq: Eq::new(rate),
+            filter: Filter::new(rate),
+            volume: 1.0,
+            level: Smooth::new(1.0, 3.0, rate),
+            pfl: false,
+            fx_on: [false; FX],
+            fx_target: None,
+            fx: Fx::new(rate),
+            peak: 0.0,
+        }
+    }
+
+    /// Sound before the fader.
+    fn run(&mut self, beat: f32) -> Frame {
+        let (wet, dry) = self.deck.run(self.fx_target.filter(|_| self.deck.stems.is_some()));
+        let x = add(self.fx.run(wet, beat), dry);
+        let x = scale(x, self.trim_level.next());
+        self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
+        let x = self.eq.run(x);
+        self.filter.run(x)
+    }
+}
+
+struct Sampler {
+    sound: Option<Arc<Audio>>,
+    at: Option<f64>,
+}
+
+pub struct Engine {
+    rate: f32,
+    commands: Consumer<Command>,
+    trash: Producer<Trash>,
+    state: Arc<State>,
+    channels: [Channel; DECKS],
+    crossfader: f32,
+    sharp: bool,
+    fade: [Smooth; DECKS],
+    master: f32,
+    master_level: Smooth,
+    cue_mix: f32,
+    samplers: [Sampler; SAMPLES],
+    limiter: Limiter,
+    phones: Limiter,
+}
+
+impl Engine {
+    pub fn new(rate: u32) -> (Self, Arc<Remote>) {
+        let rate = rate as f32;
+        let (tx, rx) = RingBuffer::new(1024);
+        let (trash_tx, trash_rx) = RingBuffer::new(256);
+        let state = Arc::new(State::default());
+        let mut engine = Self {
+            rate,
+            commands: rx,
+            trash: trash_tx,
+            state: state.clone(),
+            channels: std::array::from_fn(|_| Channel::new(rate)),
+            crossfader: 0.5,
+            sharp: false,
+            fade: [Smooth::new(1.0, 2.0, rate); DECKS],
+            master: 1.0,
+            master_level: Smooth::new(1.0, 5.0, rate),
+            cue_mix: 0.0,
+            samplers: std::array::from_fn(|_| Sampler { sound: None, at: None }),
+            limiter: Limiter::new(rate),
+            phones: Limiter::new(rate),
+        };
+        engine.publish(1.0, 0.0);
+        let remote = Remote {
+            commands: Mutex::new(tx),
+            trash: Mutex::new(trash_rx),
+            state,
+        };
+        (engine, Arc::new(remote))
+    }
+
+    fn discard(&mut self, trash: Trash) {
+        // Leaking beats freeing in the callback; it takes 256 loads without a `collect`.
+        if let Err(rtrb::PushError::Full(t)) = self.trash.push(trash) {
+            std::mem::forget(t);
+        }
+    }
+
+    /// Tempo of the other deck for this one, at half or double time if that is closer.
+    fn follow(&mut self, d: usize) {
+        let other = &self.channels[1 - d].deck;
+        let (Some(theirs), Some(ours)) = (other.grid, self.channels[d].deck.grid) else {
+            return;
+        };
+        let mut tempo = theirs.bpm * other.tempo / ours.bpm;
+        while tempo > std::f64::consts::SQRT_2 {
+            tempo /= 2.0;
+        }
+        while tempo < std::f64::consts::FRAC_1_SQRT_2 {
+            tempo *= 2.0;
+        }
+        self.channels[d].deck.tempo = tempo;
+    }
+
+    /// Moves a deck less than half a beat, onto the beat of the other one.
+    fn align(&mut self, d: usize) {
+        let other = &self.channels[1 - d].deck;
+        let (Some(theirs), Some(ours)) = (other.grid, self.channels[d].deck.grid) else {
+            return;
+        };
+        if !other.playing {
+            return;
+        }
+        let gap = theirs.beats_at(other.pos) - ours.beats_at(self.channels[d].deck.pos);
+        let gap = gap - gap.round();
+        let to = self.channels[d].deck.pos + gap * ours.beat();
+        // Before the start of the track there is no room: take the next beat.
+        self.channels[d].deck.jump(if to < 0.0 { to + ours.beat() } else { to });
+    }
+
+    fn deck_command(&mut self, d: usize, command: DeckCommand) {
+        use DeckCommand as C;
+        let ch = &mut self.channels[d];
+        match command {
+            C::Load(track) => {
+                let (track, stems) = ch.deck.load(track);
+                if let Some(t) = track {
+                    self.discard(Trash::Track(t));
+                }
+                if let Some(s) = stems {
+                    self.discard(Trash::Stems(s));
+                }
+            }
+            C::Stems(id, stems) => {
+                let ours = ch.deck.track.as_ref().is_some_and(|t| t.id == id);
+                let old = if ours {
+                    ch.deck.stems.replace(stems)
+                } else {
+                    Some(stems)
+                };
+                if let Some(s) = old {
+                    self.discard(Trash::Stems(s));
+                }
+            }
+            C::Grid(id, grid) => {
+                if ch.deck.track.as_ref().is_some_and(|t| t.id == id) {
+                    ch.deck.grid = grid;
+                }
+            }
+            C::PlayPause => {
+                ch.deck.play_pause();
+                if ch.synced && ch.deck.playing {
+                    self.align(d);
+                }
+            }
+            C::Cue(down) => ch.deck.cue(down),
+            C::Seek(to) => ch.deck.seek(to),
+            C::HotCue(slot, down) => ch.deck.hot_cue(slot, down),
+            C::ClearCue(slot) => ch.deck.cues[slot] = None,
+            C::ToggleLoop => ch.deck.toggle_loop(),
+            C::ScaleLoop(factor) => ch.deck.scale_loop(factor),
+            C::LoopIn => ch.deck.loop_in(),
+            C::LoopOut => ch.deck.loop_out(),
+            C::Sync => {
+                ch.synced = !ch.synced;
+                if ch.synced {
+                    // Two decks cannot follow each other.
+                    self.channels[1 - d].synced = false;
+                    self.follow(d);
+                    if self.channels[d].deck.playing {
+                        self.align(d);
+                    }
+                }
+            }
+            C::Tempo(tempo) => {
+                ch.synced = false;
+                ch.deck.tempo = tempo.clamp(0.25, 2.0);
+            }
+            C::Touch(down) => ch.deck.touch(down),
+            C::Scratch(seconds) => ch.deck.scratch(seconds),
+            C::Nudge(seconds) => ch.deck.nudge(seconds),
+            C::Trim(knob) => {
+                ch.trim = knob;
+                ch.trim_level.target = knob_gain(knob, 4.0);
+            }
+            C::Eq(band, knob) => {
+                ch.eq_knobs[band] = knob;
+                ch.eq.gains[band].target = knob_gain(knob, 2.0);
+            }
+            C::Filter(knob) => ch.filter.knob.target = knob.clamp(0.0, 1.0) * 2.0 - 1.0,
+            C::Volume(volume) => {
+                ch.volume = volume;
+                ch.level.target = volume * volume;
+            }
+            C::Pfl => ch.pfl = !ch.pfl,
+            C::Fx(slot, on) => {
+                ch.fx_on[slot] = on;
+                ch.fx.set(slot, on);
+            }
+            C::FxTarget(target) => ch.fx_target = target,
+            C::Mute(stem, on) => ch.deck.muted[stem] = on,
+            C::Solo(stem) => {
+                let alone = std::array::from_fn(|i| i != stem);
+                ch.deck.muted = if ch.deck.muted == alone { [false; STEMS] } else { alone };
+            }
+            C::StemGain(stem, gain) => ch.deck.stem_gain[stem] = gain,
+        }
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Deck(d, command) => self.deck_command(d, command),
+            Command::Crossfader(x) => self.crossfader = x.clamp(0.0, 1.0),
+            Command::SharpCurve(on) => self.sharp = on,
+            Command::Master(v) => {
+                self.master = v;
+                self.master_level.target = v * v;
+            }
+            Command::CueMix(v) => self.cue_mix = v.clamp(0.0, 1.0),
+            Command::LoadSample(i, sound) => {
+                self.samplers[i].at = None;
+                if let Some(old) = std::mem::replace(&mut self.samplers[i].sound, sound) {
+                    self.discard(Trash::Audio(old));
+                }
+            }
+            Command::PlaySample(i) => self.samplers[i].at = Some(0.0),
+            Command::StopSample(i) => self.samplers[i].at = None,
+        }
+    }
+
+    fn samples(&mut self) -> Frame {
+        let mut sum = [0.0; 2];
+        for s in &mut self.samplers {
+            let (Some(sound), Some(at)) = (&s.sound, s.at) else {
+                continue;
+            };
+            match sound.frames.get(at as usize) {
+                Some(frame) => {
+                    sum = add(sum, *frame);
+                    s.at = Some(at + f64::from(sound.rate) / f64::from(self.rate));
+                }
+                None => s.at = None,
+            }
+        }
+        sum
+    }
+
+    /// Fills an interleaved block. Channels 1-2 are the master and 3-4 the headphones.
+    pub fn process(&mut self, out: &mut [f32], channels: usize) {
+        while let Ok(command) = self.commands.pop() {
+            self.command(command);
+        }
+        for d in 0..DECKS {
+            if self.channels[d].synced {
+                self.follow(d);
+            }
+        }
+        let gains = crossfade(self.crossfader, self.sharp);
+        for (fade, gain) in self.fade.iter_mut().zip(gains) {
+            fade.target = gain;
+        }
+        let beats: [f32; DECKS] = std::array::from_fn(|d| {
+            let deck = &self.channels[d].deck;
+            deck.grid.map_or(DEFAULT_BEAT, |g| g.beat() / deck.tempo) as f32
+        });
+        let mut peak = 0.0f32;
+        for frame in out.chunks_exact_mut(channels) {
+            let mut master = self.samples();
+            let mut cued = [0.0; 2];
+            for ((ch, fade), beat) in self.channels.iter_mut().zip(&mut self.fade).zip(beats) {
+                let x = ch.run(beat);
+                if ch.pfl {
+                    cued = add(cued, x);
+                }
+                master = add(master, scale(x, ch.level.next() * fade.next()));
+            }
+            let master = scale(master, self.master_level.next());
+            let phones = add(scale(cued, 1.0 - self.cue_mix), scale(master, self.cue_mix));
+            let master = self.limiter.run(master);
+            peak = peak.max(master[0].abs()).max(master[1].abs());
+            frame.fill(0.0);
+            if channels == 1 {
+                frame[0] = (master[0] + master[1]) * 0.5;
+                continue;
+            }
+            frame[..2].copy_from_slice(&master);
+            if channels >= 4 {
+                frame[2..4].copy_from_slice(&self.phones.run(phones));
+            }
+        }
+        let seconds = out.len() as f32 / channels as f32 / self.rate;
+        self.publish(seconds, peak);
+    }
+
+    fn publish(&mut self, seconds: f32, peak: f32) {
+        // Meters fall 20 dB in a third of a second.
+        let fall = 0.001f32.powf(seconds);
+        for (ch, s) in self.channels.iter_mut().zip(&self.state.decks) {
+            let deck = &ch.deck;
+            s.track.store(deck.track.as_ref().map_or(0, |t| t.id) as u64, Relaxed);
+            s.position.set(deck.pos);
+            s.seconds.set(deck.seconds());
+            s.playing.set(deck.playing);
+            s.tempo.set(deck.tempo);
+            s.synced.set(ch.synced);
+            s.first_beat.set(deck.grid.map_or(0.0, |g| g.first));
+            s.bpm.set(deck.grid.map_or(f64::NAN, |g| g.bpm));
+            for (cue, v) in s.cues.iter().zip(deck.cues) {
+                cue.set(v.unwrap_or(f64::NAN));
+            }
+            s.looping.set(deck.looping);
+            s.loop_beats.set(deck.loop_beats);
+            let (start, end) = deck.bounds.unwrap_or((f64::NAN, f64::NAN));
+            s.loop_end.set(end);
+            s.loop_start.set(start);
+            s.trim.set(ch.trim);
+            s.filter.set((ch.filter.knob.target + 1.0) / 2.0);
+            s.volume.set(ch.volume);
+            s.pfl.set(ch.pfl);
+            s.fx_target.store(ch.fx_target.unwrap_or(STEMS) as u32, Relaxed);
+            s.has_stems.set(deck.stems.is_some());
+            for i in 0..3 {
+                s.eq[i].set(ch.eq_knobs[i]);
+            }
+            for i in 0..FX {
+                s.fx[i].set(ch.fx_on[i]);
+            }
+            for i in 0..STEMS {
+                s.muted[i].set(deck.muted[i]);
+                s.stem_gain[i].set(deck.stem_gain[i]);
+            }
+            s.level.set(ch.peak.max(s.level.get() * fall));
+            ch.peak = 0.0;
+        }
+        let s = &self.state;
+        s.crossfader.set(self.crossfader);
+        s.sharp_curve.set(self.sharp);
+        s.master.set(self.master);
+        s.cue_mix.set(self.cue_mix);
+        s.level.set(peak.max(s.level.get() * fall));
+        for (flag, sampler) in s.samples.iter().zip(&self.samplers) {
+            flag.set(sampler.at.is_some());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use DeckCommand as C;
+
+    const RATE: u32 = 44_100;
+
+    fn track(id: i64, bpm: f64) -> Option<Arc<Track>> {
+        Some(Arc::new(Track {
+            id,
+            audio: Audio {
+                rate: RATE,
+                frames: vec![[0.25; 2]; 20 * RATE as usize],
+            },
+            grid: Some(Grid { bpm, first: 0.1 }),
+            cues: [None; HOT_CUES],
+        }))
+    }
+
+    fn run(engine: &mut Engine, seconds: f64) -> Vec<f32> {
+        let mut out = vec![0.0; 441 * 4];
+        for _ in 0..(seconds * 100.0) as usize {
+            engine.process(&mut out, 4);
+        }
+        out
+    }
+
+    #[test]
+    fn crossfader_curves() {
+        for sharp in [false, true] {
+            assert_eq!(crossfade(0.0, sharp)[1], 0.0);
+            assert!(crossfade(1.0, sharp)[0] < 1e-6);
+            for g in crossfade(0.5, sharp) {
+                assert!((g - 1.0).abs() < 1e-5);
+            }
+        }
+        assert!(crossfade(0.25, false)[1] < 0.6);
+        assert_eq!(crossfade(0.25, true)[1], 1.0);
+    }
+
+    #[test]
+    fn knobs_are_neutral_in_the_middle() {
+        assert_eq!(knob_gain(0.0, 4.0), 0.0);
+        assert_eq!(knob_gain(0.5, 4.0), 1.0);
+        assert_eq!(knob_gain(1.0, 4.0), 4.0);
+    }
+
+    #[test]
+    fn sync_matches_tempo_and_phase() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(1, C::Load(track(2, 90.0)));
+        r.deck(0, C::Tempo(1.05));
+        r.deck(0, C::PlayPause);
+        run(&mut e, 1.33);
+        r.deck(1, C::Sync);
+        r.deck(1, C::PlayPause);
+        run(&mut e, 3.0);
+        let [a, b] = &r.state.decks;
+        assert!((b.tempo.get() * 90.0 - 126.0).abs() < 1e-9);
+        let beats = |d: &DeckState| d.grid().unwrap().beats_at(d.position.get());
+        let gap = beats(a) - beats(b);
+        assert!((gap - gap.round()).abs() < 0.02, "{gap}");
+        // A follower keeps up when the leader changes.
+        r.deck(0, C::Tempo(1.0));
+        run(&mut e, 0.1);
+        assert!((b.tempo.get() * 90.0 - 120.0).abs() < 1e-9);
+        // Half time is closer than 1.6 times faster.
+        r.deck(1, C::Load(track(3, 190.0)));
+        run(&mut e, 0.1);
+        assert!((b.tempo.get() * 190.0 - 240.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn headphones_are_before_the_fader() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::Volume(0.0));
+        r.deck(0, C::PlayPause);
+        r.deck(0, C::Pfl);
+        let out = run(&mut e, 1.0);
+        assert!(out[0].abs() < 1e-3);
+        assert!((out[2] - 0.25).abs() < 0.01);
+        r.send(Command::CueMix(1.0));
+        assert!(run(&mut e, 1.0)[2].abs() < 1e-3);
+    }
+
+    #[test]
+    fn late_stems_of_another_track_are_dropped() {
+        let (mut e, r) = Engine::new(RATE);
+        let stems = Arc::new(Stems {
+            rate: RATE,
+            parts: std::array::from_fn(|_| vec![]),
+        });
+        r.deck(0, C::Load(track(7, 120.0)));
+        r.deck(0, C::Stems(6, stems.clone()));
+        run(&mut e, 0.1);
+        assert!(!r.state.decks[0].has_stems.get());
+        r.deck(0, C::Stems(7, stems.clone()));
+        run(&mut e, 0.1);
+        assert!(r.state.decks[0].has_stems.get());
+        r.deck(0, C::Load(None));
+        run(&mut e, 0.1);
+        r.collect();
+        assert_eq!(Arc::strong_count(&stems), 1);
+        assert_eq!(r.state.decks[0].track(), None);
+    }
+
+    #[test]
+    fn solo_toggles() {
+        let (mut e, r) = Engine::new(RATE);
+        let muted = |r: &Remote| std::array::from_fn::<_, STEMS, _>(|i| r.state.decks[0].muted[i].get());
+        r.deck(0, C::Solo(3));
+        run(&mut e, 0.02);
+        assert_eq!(muted(&r), [true, true, true, false]);
+        r.deck(0, C::Solo(3));
+        run(&mut e, 0.02);
+        assert_eq!(muted(&r), [false; 4]);
+    }
+
+    #[test]
+    fn samples_play_once() {
+        let (mut e, r) = Engine::new(RATE);
+        let sound = Audio {
+            rate: RATE,
+            frames: vec![[0.5; 2]; 4410],
+        };
+        r.send(Command::LoadSample(4, Some(Arc::new(sound))));
+        r.send(Command::PlaySample(4));
+        assert_eq!(run(&mut e, 0.05)[0], 0.5);
+        assert!(r.state.samples[4].get());
+        assert_eq!(run(&mut e, 0.2)[0], 0.0);
+        assert!(!r.state.samples[4].get());
+    }
+}

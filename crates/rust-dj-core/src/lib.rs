@@ -1,1 +1,12 @@
 //! Headless DJ engine. It knows nothing about the interface.
+
+pub mod deck;
+pub mod decode;
+mod dsp;
+pub mod engine;
+pub mod output;
+
+pub use dsp::FX_NAMES;
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;

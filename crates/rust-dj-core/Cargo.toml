@@ -8,3 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+cpal = "0.18.2"
+rtrb = "0.4.1"
+symphonia = { version = "0.6.1", default-features = false, features = ["all-meta", "flac", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }

@@ -1,0 +1,84 @@
+//! The audio callback must not allocate or free.
+
+use rust_dj_core::deck::{Audio, Grid, HOT_CUES, Stems, Track};
+use rust_dj_core::engine::{Command, DeckCommand as C, Engine};
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::Arc;
+
+thread_local!(static COUNT: Cell<Option<usize>> = const { Cell::new(None) });
+
+struct Counting;
+
+fn count() {
+    let _ = COUNT.try_with(|c| c.set(c.get().map(|n| n + 1)));
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count();
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn track(id: i64) -> Option<Arc<Track>> {
+    Some(Arc::new(Track {
+        id,
+        audio: Audio {
+            rate: 48_000,
+            frames: vec![[0.1; 2]; 96_000],
+        },
+        grid: Some(Grid { bpm: 128.0, first: 0.0 }),
+        cues: [None; HOT_CUES],
+    }))
+}
+
+#[test]
+fn callback_does_not_allocate() {
+    let (mut engine, remote) = Engine::new(44_100);
+    let stems = || {
+        Arc::new(Stems {
+            rate: 44_100,
+            parts: std::array::from_fn(|_| vec![[100; 2]; 88_200]),
+        })
+    };
+    let mut out = vec![0.0; 441 * 4];
+    let mut allocations = 0;
+    for round in 1..20 {
+        for deck in 0..2 {
+            // Replaces a track and its stems: the old ones must leave through the queue.
+            remote.deck(deck, C::Load(track(round)));
+            remote.deck(deck, C::Stems(round, stems()));
+            remote.deck(deck, C::Stems(round - 1, stems()));
+            remote.deck(deck, C::PlayPause);
+            remote.deck(deck, C::Sync);
+            remote.deck(deck, C::ToggleLoop);
+            remote.deck(deck, C::HotCue(0, true));
+            for slot in 0..3 {
+                remote.deck(deck, C::Fx(slot, true));
+            }
+            remote.deck(deck, C::Touch(true));
+            remote.deck(deck, C::Scratch(0.1));
+        }
+        let sound = Audio {
+            rate: 44_100,
+            frames: vec![[0.1; 2]; 100],
+        };
+        remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
+        remote.send(Command::PlaySample(0));
+        COUNT.set(Some(0));
+        for _ in 0..20 {
+            engine.process(&mut out, 4);
+        }
+        allocations += COUNT.take().unwrap();
+        remote.collect();
+    }
+    assert_eq!(allocations, 0);
+}
