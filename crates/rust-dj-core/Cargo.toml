@@ -1,0 +1,10 @@
+[package]
+name = "rust-dj-core"
+description = "Headless real-time DJ engine: decks, mixer, analysis, library and controllers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

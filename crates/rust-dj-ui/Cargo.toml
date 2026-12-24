@@ -1,0 +1,17 @@
+[package]
+name = "rust-dj-ui"
+description = "Open source DJ software with stems, harmonic mixing and Hercules controller support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rust-dj-deck"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "links", "wayland", "x11"] }
+rust-dj-core = { path = "../rust-dj-core" }
+sys-locale = "0.3.2"
