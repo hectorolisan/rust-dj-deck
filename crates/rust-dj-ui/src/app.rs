@@ -347,6 +347,8 @@ impl App {
                     card(ui, p, |ui| {
                         ui.vertical(|ui| {
                             ui.set_width(mixer_view::WIDTH);
+                            ui.set_min_height(deck_view::HEIGHT);
+                            ui.spacing_mut().item_spacing.y = 6.0;
                             mixer_view::show(ui, p, &remote);
                         });
                     });

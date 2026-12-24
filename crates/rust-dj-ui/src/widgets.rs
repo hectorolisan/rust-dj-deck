@@ -31,6 +31,7 @@ pub struct Pad<'a> {
     pub color: Color32,
     pub on: bool,
     pub enabled: bool,
+    pub soft: bool,
 }
 
 impl<'a> Pad<'a> {
@@ -40,7 +41,14 @@ impl<'a> Pad<'a> {
             color,
             on,
             enabled: true,
+            soft: false,
         }
+    }
+
+    /// Tinted instead of filled when it is on, for what is on most of the time.
+    pub fn soft(mut self) -> Self {
+        self.soft = true;
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -55,17 +63,14 @@ impl<'a> Pad<'a> {
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, self.enabled, self.on, self.text));
         let p = theme::palette(ui.ctx().theme());
         let held = response.is_pointer_button_down_on();
-        let (fill, text) = match (self.on, self.enabled) {
-            (true, _) => (self.color, contrast(self.color)),
-            (false, true) if held => (self.color.gamma_multiply(0.45), p.fg),
-            (false, true) if response.hovered() => (self.color.gamma_multiply(0.22), p.fg),
-            (false, true) => (self.color.gamma_multiply(0.10), p.fg),
-            (false, false) => (Color32::TRANSPARENT, p.muted.gamma_multiply(0.5)),
-        };
-        let edge = if self.enabled {
-            self.color.gamma_multiply(0.6)
-        } else {
-            p.border
+        // Color is for what is on or under the pointer: the rest stays quiet.
+        let (fill, edge, text) = match (self.on, self.enabled) {
+            (true, _) if self.soft => (self.color.gamma_multiply(0.22), self.color.gamma_multiply(0.8), p.fg),
+            (true, _) => (self.color, self.color, contrast(self.color)),
+            (false, true) if held => (self.color.gamma_multiply(0.45), self.color, p.fg),
+            (false, true) if response.hovered() => (self.color.gamma_multiply(0.15), self.color, p.fg),
+            (false, true) => (p.fg.gamma_multiply(0.04), p.border, p.fg),
+            (false, false) => (Color32::TRANSPARENT, p.border, p.muted.gamma_multiply(0.5)),
         };
         let painter = ui.painter();
         painter.rect(rect, 6, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
@@ -81,6 +86,12 @@ impl<'a> Pad<'a> {
         );
         response
     }
+}
+
+/// Draws in an exact place of the parent.
+pub fn at<R>(ui: &mut egui::Ui, rect: Rect, layout: egui::Layout, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // A scope would move the cursor of the parent.
+    add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)))
 }
 
 /// Black or white, whatever reads better on `color`.

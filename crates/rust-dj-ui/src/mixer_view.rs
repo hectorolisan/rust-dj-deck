@@ -4,76 +4,109 @@ use crate::deck_view::deck_color;
 use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{self, Pad};
-use eframe::egui::{self, RichText, vec2};
+use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, RichText, Sense, Vec2, pos2, vec2};
 use rust_dj_core::engine::{Command, DeckCommand as C, Remote, SAMPLES};
 
 pub const WIDTH: f32 = 250.0;
+/// From one row of knobs to the next.
+const ROW: f32 = 54.0;
+const KNOB: Vec2 = vec2(44.0, 46.0);
 
-fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize) {
+/// Four columns: knobs, fader, fader and knobs. The meters go in the middle.
+fn cell(area: Rect, column: usize, row: usize) -> Rect {
+    let width = area.width() / 4.0;
+    let center = area.left_top() + vec2(width * (column as f32 + 0.5), ROW * row as f32 + KNOB.y / 2.0);
+    Rect::from_center_size(center, KNOB)
+}
+
+fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect) {
+    let layout = Layout::top_down(Align::Center);
     let state = &remote.state.decks[d];
     let color = deck_color(p, d);
-    let mut knob = |label: &str, value: f32, command: &dyn Fn(f32) -> C| {
-        if let Some(v) = widgets::knob(ui, p, label, value, color) {
+    // The right one is the mirror of the left one.
+    let (knobs, fader) = if d == 0 { (0, 1) } else { (3, 2) };
+    let mut knob = |row: usize, label: &str, value: f32, command: &dyn Fn(f32) -> C| {
+        let turned = widgets::at(ui, cell(area, knobs, row), layout, |ui| {
+            widgets::knob(ui, p, label, value, color)
+        });
+        if let Some(v) = turned {
             remote.deck(d, command(v));
         }
     };
-    knob("GAIN", state.trim.get(), &C::Trim);
-    for (band, label) in [(2, "HIGH"), (1, "MID"), (0, "LOW")] {
-        knob(label, state.eq[band].get(), &|v| C::Eq(band, v));
+    knob(0, "GAIN", state.trim.get(), &C::Trim);
+    for (row, band, label) in [(1, 2, "HIGH"), (2, 1, "MID"), (3, 0, "LOW")] {
+        knob(row, label, state.eq[band].get(), &|v| C::Eq(band, v));
     }
-    knob("FILTER", state.filter.get(), &C::Filter);
-}
+    knob(4, "FILTER", state.filter.get(), &C::Filter);
 
-fn strip(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize) {
-    let state = &remote.state.decks[d];
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            if let Some(v) = widgets::fader(ui, p, "Volume", state.volume.get(), 1.0, vec2(28.0, 110.0)) {
-                remote.deck(d, C::Volume(v));
-            }
-            widgets::meter(ui, p, state.level.get(), vec2(7.0, 110.0));
-        });
-        let pfl = Pad::new("PFL", p.tint("amber"), state.pfl.get()).show(ui, vec2(43.0, 22.0));
-        if pfl
-            .on_hover_text(t("Escuchar en los auriculares", "Listen on the headphones"))
-            .clicked()
-        {
-            remote.deck(d, C::Pfl);
-        }
+    let size = vec2(28.0, ROW * 3.0 - 6.0);
+    let place = Rect::from_min_size(cell(area, fader, 1).center_top() - vec2(size.x / 2.0, 0.0), size);
+    let moved = widgets::at(ui, place, layout, |ui| {
+        widgets::fader(ui, p, "Volume", state.volume.get(), 1.0, size)
     });
+    if let Some(v) = moved {
+        remote.deck(d, C::Volume(v));
+    }
+    let place = Rect::from_center_size(cell(area, fader, 4).center(), vec2(52.0, 24.0));
+    let pfl = widgets::at(ui, place, layout, |ui| {
+        Pad::new("PFL", p.tint("amber"), state.pfl.get()).show(ui, place.size())
+    });
+    if pfl
+        .on_hover_text(t("Escuchar en los auriculares", "Listen on the headphones"))
+        .clicked()
+    {
+        remote.deck(d, C::Pfl);
+    }
 }
 
 pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     let state = &remote.state;
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| channel(ui, p, remote, 0));
-        ui.vertical(|ui| {
-            ui.set_width(130.0);
-            ui.horizontal(|ui| {
-                if let Some(v) = widgets::knob(ui, p, "MASTER", state.master.get() / 2.0, p.brand) {
-                    remote.send(Command::Master(v * 2.0));
-                }
-                widgets::meter(ui, p, state.level.get(), vec2(7.0, 44.0));
-                if let Some(v) = widgets::knob(ui, p, "CUE/MIX", state.cue_mix.get(), p.brand) {
-                    remote.send(Command::CueMix(v));
-                }
-            });
-            ui.add_space(24.0);
-            ui.horizontal(|ui| {
-                strip(ui, p, remote, 0);
-                strip(ui, p, remote, 1);
-            });
-        });
-        ui.vertical(|ui| channel(ui, p, remote, 1));
+    let layout = Layout::top_down(Align::Center);
+    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 4.0 + KNOB.y), Sense::hover());
+    channel(ui, p, remote, 0, area);
+    channel(ui, p, remote, 1, area);
+    let master = widgets::at(ui, cell(area, 1, 0), layout, |ui| {
+        widgets::knob(ui, p, "MASTER", state.master.get() / 2.0, p.brand)
     });
-    let width = ui.available_width();
-    if let Some(v) = widgets::fader(ui, p, "Crossfader", state.crossfader.get(), 0.5, vec2(width, 24.0)) {
+    if let Some(v) = master {
+        remote.send(Command::Master(v * 2.0));
+    }
+    let mix = widgets::at(ui, cell(area, 2, 0), layout, |ui| {
+        widgets::knob(ui, p, "CUE/MIX", state.cue_mix.get(), p.brand)
+    });
+    if let Some(v) = mix {
+        remote.send(Command::CueMix(v));
+    }
+    let levels = [&state.decks[0].level, &state.level, &state.decks[1].level];
+    for (level, x) in levels.into_iter().zip([-10.0, 0.0, 10.0]) {
+        let size = vec2(6.0, ROW * 3.0 - 6.0);
+        let center = pos2(area.center().x + x, area.top() + ROW + size.y / 2.0);
+        widgets::at(ui, Rect::from_center_size(center, size), layout, |ui| {
+            widgets::meter(ui, p, level.get(), size);
+        });
+    }
+
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, 24.0), Sense::hover());
+    for (d, name, side) in [(0, "A", rect.left() + 8.0), (1, "B", rect.right() - 8.0)] {
+        ui.painter().text(
+            pos2(side, rect.center().y),
+            Align2::CENTER_CENTER,
+            name,
+            FontId::proportional(12.0),
+            deck_color(p, d),
+        );
+    }
+    let rect = rect.shrink2(vec2(22.0, 0.0));
+    let moved = widgets::at(ui, rect, layout, |ui| {
+        widgets::fader(ui, p, "Crossfader", state.crossfader.get(), 0.5, rect.size())
+    });
+    if let Some(v) = moved {
         remote.send(Command::Crossfader(v));
     }
-    let mut sharp = state.sharp_curve.get();
+    let sharp = state.sharp_curve.get();
     let text = t("Corte rápido (scratch)", "Sharp cut (scratch)");
-    if ui.checkbox(&mut sharp, RichText::new(text).small()).changed() {
-        remote.send(Command::SharpCurve(sharp));
+    if Pad::new(text, p.brand, sharp).show(ui, vec2(WIDTH, 24.0)).clicked() {
+        remote.send(Command::SharpCurve(!sharp));
     }
 }
 

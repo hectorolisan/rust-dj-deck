@@ -30,7 +30,7 @@ pub fn overview(wave: &[Column]) -> Vec<Column> {
 
 fn bar(mesh: &mut Mesh, colors: [Color32; 3], x: f32, width: f32, middle: f32, half: f32, column: Column) {
     // Lows behind, highs in front. The bands are quieter the higher they are.
-    for ((level, boost), color) in column.iter().zip([1.0, 1.3, 1.8]).zip(colors) {
+    for ((level, boost), color) in column.iter().zip([1.0, 1.2, 1.0]).zip(colors) {
         let h = (f32::from(*level) / 255.0 * boost).min(1.0) * half;
         if h > 0.2 {
             let rect = Rect::from_min_max(pos2(x, middle - h), pos2(x + width, middle + h));
