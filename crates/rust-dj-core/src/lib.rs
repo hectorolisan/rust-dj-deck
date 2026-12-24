@@ -5,6 +5,8 @@ pub mod deck;
 pub mod decode;
 mod dsp;
 pub mod engine;
+pub mod jobs;
+pub mod library;
 pub mod output;
 
 pub use dsp::FX_NAMES;
