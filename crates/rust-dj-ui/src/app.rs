@@ -13,6 +13,7 @@ use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -87,6 +88,8 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
         let jobs = Jobs::new(library.clone(), remote.clone(), &data);
+        jobs.stems_on_load
+            .store(library.setting("stems_on_load") == "true", Relaxed);
         let mut app = Self {
             settings_open: false,
             output,
@@ -326,15 +329,23 @@ impl App {
                 self.check(saved);
             }
         });
-        settings::section(ui, p, "Tempo", "How far the faders reach", |ui| {
+        settings::section(ui, p, "Decks", "", |ui| {
             let old = (self.panel.tempo_range() * 100.0).round() as u32;
             let mut range = old;
             let texts = TEMPO_RANGES.map(|r| (r, format!("±{r}%")));
             let options = texts.each_ref().map(|(r, text)| (*r, text.as_str()));
-            settings::choice(ui, p, "Range", &options, &mut range);
+            settings::choice(ui, p, "Tempo range", &options, &mut range);
             if range != old {
                 self.panel.set_tempo_range(range);
                 let saved = self.library.set_setting("tempo_range", &range.to_string());
+                self.check(saved);
+            }
+            let old = self.jobs.stems_on_load.load(Relaxed);
+            let mut stems = old;
+            settings::checks(ui, [("Make the stems when a track loads", &mut stems)]);
+            if stems != old {
+                self.jobs.stems_on_load.store(stems, Relaxed);
+                let saved = self.library.set_setting("stems_on_load", &stems.to_string());
                 self.check(saved);
             }
         });

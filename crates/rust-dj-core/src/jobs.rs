@@ -8,7 +8,7 @@ use crate::library::{self, Library};
 use crate::stems::{Cache, Progress, Separator};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -18,6 +18,10 @@ pub struct Jobs {
     pub remote: Arc<Remote>,
     /// Counts the loads of each deck: a slow one that is no longer wanted is dropped.
     loads: [AtomicU64; DECKS],
+    /// Last track of each deck.
+    loaded: [AtomicI64; DECKS],
+    /// Make the stems of every track that goes to a deck.
+    pub stems_on_load: AtomicBool,
     /// Goes up when the library changes.
     revision: AtomicU64,
     busy: AtomicBool,
@@ -38,6 +42,8 @@ impl Jobs {
             library,
             remote,
             loads: Default::default(),
+            loaded: Default::default(),
+            stems_on_load: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             busy: AtomicBool::new(false),
             wake: Mutex::new(wake),
@@ -154,10 +160,13 @@ impl Jobs {
         if self.loads[deck].load(SeqCst) != ticket {
             return Ok(());
         }
+        self.loaded[deck].store(id, SeqCst);
         self.remote.deck(deck, DeckCommand::Load(Some(track.clone())));
         // A cache that cannot be read is made again by the user, the track plays anyway.
         if let Some(stems) = self.cache.read(&row.path, track.audio.seconds())? {
             self.remote.deck(deck, DeckCommand::Stems(id, Arc::new(stems)));
+        } else if self.stems_on_load.load(SeqCst) {
+            self.separate(id);
         }
         if row.seconds.is_none() {
             // It can play already; the grid comes when it is ready.
@@ -196,7 +205,9 @@ impl Jobs {
         while let Ok(first) = queue.recv() {
             let mut next = Some(first);
             while let Some(id) = next {
-                if let Err(e) = self.separate_now(&mut separator, models, id) {
+                // Another track took its place while it waited.
+                let wanted = self.loaded.iter().any(|l| l.load(SeqCst) == id);
+                if wanted && let Err(e) = self.separate_now(&mut separator, models, id) {
                     self.fail(format!("stems: {e}"));
                 }
                 self.separating.lock().unwrap().remove(&id);
