@@ -2,7 +2,7 @@ use crate::deck_view::{self, DeckView};
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
-use crate::widgets::card;
+use crate::widgets::{self, card};
 use crate::{credit, settings, theme, wave};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
@@ -268,6 +268,10 @@ impl App {
                 ui.label(RichText::new("Analyzing...").small().color(p.brand));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                if widgets::fullscreen(ui, p, full) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                }
                 let button = ui.button("Settings");
                 if button.clicked() {
                     self.devices = output::devices();

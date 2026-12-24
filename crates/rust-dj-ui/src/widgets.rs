@@ -211,6 +211,20 @@ pub fn headphones(ui: &egui::Ui, center: Pos2, color: Color32) {
     }
 }
 
+/// Four corners that point out, or in when the window is already full screen. Returns whether it was clicked.
+pub fn fullscreen(ui: &mut egui::Ui, p: &Palette, on: bool) -> bool {
+    let label = if on { "Exit full screen" } else { "Full screen" };
+    let button = ui.add(egui::Button::new("").min_size(vec2(30.0, 0.0)));
+    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let (from, to) = if on { (2.0, 5.5) } else { (5.5, 2.0) };
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        let at = |dx: f32, dy: f32| button.rect.center() + vec2(x * dx, y * dy);
+        let corner = vec![at(to, from), at(from, from), at(from, to)];
+        ui.painter().add(Shape::line(corner, Stroke::new(1.5, p.fg)));
+    }
+    button.on_hover_text(label).clicked()
+}
+
 /// Fader from 0 to 1, across the longest side of `size`. Double click goes to `home`. Returns the new value.
 pub fn fader(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, size: Vec2) -> Option<f32> {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
