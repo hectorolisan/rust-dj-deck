@@ -21,18 +21,20 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 8 hot cues, beat loops, scratch and pitch bend |
+| Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 4 hot cues, beat loops, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve |
-| Mixer | Gain, 3-band EQ, filter, volume, crossfader with sharp cut, headphones cue and volume, and master limiter |
+| Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader, headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
-| Stems | Vocals, melody, bass and drums: mute, solo and volume, plus acapella and instrumental buttons |
+| Stems | Vocals, melody, bass and drums: mute or solo each one |
 | Sampler | 8 one-shot pads |
 | Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green |
 | Assistant | Shows only the tracks that match the one playing in key and tempo |
 
-Each track is analyzed once. Stems are made when you ask for them: the first time it downloads the model (166 MB,
+Each track is analyzed once. Stems are made when you press any of their pads: the first time it downloads the model (166 MB,
 MIT), and a track takes about a third of its length on a recent laptop and around 5 GB of memory while it works. They are
 kept as WAV (about 40 MB per minute) and removed with the track.
+
+If the tempo or the beat of a track is wrong, click its BPM to correct them.
 
 ## Audio output
 
@@ -58,7 +60,7 @@ It needs no setup. Every control works, and the lights follow the software.
 | LOAD | Load the selected track | Unload the deck |
 | ASSISTANT | Only tracks that match | |
 | HOT CUE pads | Set or play cues 1-4 | Delete them |
-| STEMS pads | Mute vocals, melody, bass, drums | Solo |
+| STEMS pads | Make the stems; then mute vocals, melody, bass, drums | Solo |
 | FX pads | Echo, reverb, crush; the fourth picks the stem | Only while held |
 | SAMPLER pads | Play | Stop |
 

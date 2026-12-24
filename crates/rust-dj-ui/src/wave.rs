@@ -3,10 +3,10 @@
 use crate::theme::Palette;
 use eframe::egui::{self, Color32, Mesh, Rect, Sense, Shape, Stroke, pos2, vec2};
 use rust_dj_core::analysis::{Column, WAVE_RATE};
-use rust_dj_core::deck::Grid;
+use rust_dj_core::deck::{Grid, HOT_CUES};
 use rust_dj_core::engine::DeckState;
 
-pub const CUE_COLORS: [&str; 8] = ["red", "orange", "yellow", "green", "cyan", "indigo", "purple", "pink"];
+pub const CUE_COLORS: [&str; HOT_CUES] = ["red", "orange", "yellow", "green"];
 
 /// Columns of the overview.
 const OVERVIEW: usize = 800;

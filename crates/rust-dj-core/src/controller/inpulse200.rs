@@ -98,7 +98,7 @@ impl Mapper {
                 0 | 3 => self.shared_button(part == 3, number, down, act),
                 1 | 2 => self.deck_button(part - 1, false, number, down, state, act),
                 4 | 5 => self.deck_button(part - 4, true, number, down, state, act),
-                6 | 7 => pad(part - 6, number, down, state, |c| act(Action::Engine(c))),
+                6 | 7 => pad(part - 6, number, down, state, act),
                 _ => {}
             },
             0xB0 => match (part, number) {
@@ -228,7 +228,7 @@ impl Mapper {
             0x00 => C::Volume(knob),
             0x01 => C::Filter(knob),
             0x02 => C::Eq(0, knob),
-            0x04 => C::Eq(2, knob),
+            0x04 => C::Eq(1, knob),
             0x05 => C::Trim(knob),
             0x08 => {
                 let range = panel.tempo_range();
@@ -288,13 +288,13 @@ impl Mapper {
     }
 }
 
-fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Command)) {
+fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Action)) {
     let deck = &state.decks[d];
     let (mode, shift, pad) = (number >> 4, number & 8 != 0, usize::from(number & 7));
     if pad > 3 {
         return;
     }
-    let mut send = |c| act(Command::Deck(d, c));
+    let mut send = |c| act(Action::Engine(Command::Deck(d, c)));
     match (mode, shift) {
         (0, false) => send(C::HotCue(pad, down)),
         (0, true) if down => send(C::ClearCue(pad)),
@@ -303,6 +303,7 @@ fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Comm
         // Held effects.
         (2, true) if pad < FX => send(C::Fx(pad, down)),
         _ if !down => {}
+        (1, _) if !deck.has_stems.get() => act(Action::App(Event::Separate(d))),
         (1, false) => {
             let stem = PAD_STEMS[pad];
             send(C::Mute(stem, !deck.muted[stem].get()));
@@ -311,8 +312,8 @@ fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Comm
         (2, false) if pad < FX => send(C::Fx(pad, !deck.fx[pad].get())),
         (2, false) => send(C::FxTarget(next_target(deck.fx_target()))),
         (2, true) => send(C::FxTarget(None)),
-        (3, false) => act(Command::PlaySample(d * 4 + pad)),
-        (3, true) => act(Command::StopSample(d * 4 + pad)),
+        (3, false) => act(Action::Engine(Command::PlaySample(d * 4 + pad))),
+        (3, true) => act(Action::Engine(Command::StopSample(d * 4 + pad))),
         _ => {}
     }
 }
@@ -348,7 +349,7 @@ fn guide(deck: &DeckState, other: &DeckState) -> [bool; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deck::{Audio, Grid, HOT_CUES, Track};
+    use crate::deck::{Audio, Grid, HOT_CUES, Stems, Track};
     use crate::engine::{Engine, Remote};
     use std::sync::Arc;
 
@@ -517,7 +518,7 @@ mod tests {
             b.knob(0xB2, number, 0x40 << 7);
         }
         let d = b.deck(1);
-        let knobs = [d.filter.get(), d.eq[0].get(), d.eq[2].get(), d.trim.get()];
+        let knobs = [d.filter.get(), d.eq[0].get(), d.eq[1].get(), d.trim.get()];
         assert_eq!(knobs, [0.5; 4]);
         b.knob(0xB1, 0x00, 0);
         assert_eq!(b.deck(0).volume.get(), 0.0);
@@ -562,6 +563,16 @@ mod tests {
         b.press(0x97, 0x09);
         assert!(b.deck(1).cue(1).is_none() && !b.lit(0x97, 0x01));
 
+        // Without stems the pads ask for them.
+        b.press(0x96, 0x10);
+        assert!(matches!(b.events[..], [Event::Separate(0)]));
+        assert!(!b.deck(0).muted[3].get());
+        let stems = Stems {
+            rate: 44_100,
+            parts: std::array::from_fn(|_| vec![]),
+        };
+        b.remote.deck(0, C::Stems(1, Arc::new(stems)));
+        b.run(1);
         b.press(0x96, 0x10);
         assert!(b.deck(0).muted[3].get());
         b.press(0x96, 0x1B);

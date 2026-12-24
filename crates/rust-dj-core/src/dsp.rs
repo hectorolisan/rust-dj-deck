@@ -59,7 +59,6 @@ struct Biquad {
 enum Shape {
     Low,
     High,
-    All,
 }
 
 impl Biquad {
@@ -70,7 +69,6 @@ impl Biquad {
         let b = match shape {
             Shape::Low => [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0],
             Shape::High => [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0],
-            Shape::All => [1.0 - alpha, -2.0 * cos, 1.0 + alpha],
         };
         let a0 = 1.0 + alpha;
         Self {
@@ -94,29 +92,22 @@ impl Biquad {
     }
 }
 
-const LOW_SPLIT: f32 = 250.0;
-const HIGH_SPLIT: f32 = 2500.0;
+const SPLIT: f32 = 250.0;
 
-/// Three band isolator with Linkwitz-Riley crossovers: flat at unity gain, silent at zero.
+/// Two band isolator with a Linkwitz-Riley crossover, like the LOW and HIGH knobs of the board:
+/// flat at unity gain, silent at zero.
 pub struct Eq {
     low: [Biquad; 2],
-    rest: [Biquad; 2],
-    mid: [Biquad; 2],
     high: [Biquad; 2],
-    /// Gives the low band the phase the other two get from the upper crossover.
-    align: Biquad,
-    pub gains: [Smooth; 3],
+    pub gains: [Smooth; 2],
 }
 
 impl Eq {
     pub fn new(rate: f32) -> Self {
         Self {
-            low: [Biquad::new(Shape::Low, LOW_SPLIT, rate); 2],
-            rest: [Biquad::new(Shape::High, LOW_SPLIT, rate); 2],
-            mid: [Biquad::new(Shape::Low, HIGH_SPLIT, rate); 2],
-            high: [Biquad::new(Shape::High, HIGH_SPLIT, rate); 2],
-            align: Biquad::new(Shape::All, HIGH_SPLIT, rate),
-            gains: [Smooth::new(1.0, 5.0, rate); 3],
+            low: [Biquad::new(Shape::Low, SPLIT, rate); 2],
+            high: [Biquad::new(Shape::High, SPLIT, rate); 2],
+            gains: [Smooth::new(1.0, 5.0, rate); 2],
         }
     }
 
@@ -126,12 +117,9 @@ impl Eq {
             f[1].run(y)
         }
         let low = twice(&mut self.low, x);
-        let low = self.align.run(low);
-        let rest = twice(&mut self.rest, x);
-        let mid = twice(&mut self.mid, rest);
-        let high = twice(&mut self.high, rest);
-        let [l, m, h] = &mut self.gains;
-        add(scale(low, l.next()), add(scale(mid, m.next()), scale(high, h.next())))
+        let high = twice(&mut self.high, x);
+        let [l, h] = &mut self.gains;
+        add(scale(low, l.next()), scale(high, h.next()))
     }
 }
 

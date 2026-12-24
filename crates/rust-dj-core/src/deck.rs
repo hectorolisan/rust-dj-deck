@@ -3,7 +3,8 @@
 use crate::dsp::{Frame, Smooth, add, scale};
 use std::sync::Arc;
 
-pub const HOT_CUES: usize = 8;
+/// As many as the pads of the board.
+pub const HOT_CUES: usize = 4;
 pub const STEMS: usize = 4;
 
 /// Decoded sound, stereo.
@@ -177,7 +178,6 @@ pub struct Deck {
     hand: Option<f64>,
     /// Position before the last jump and seconds of crossfade left.
     fade: (f64, f64),
-    pub stem_gain: [f32; STEMS],
     pub muted: [bool; STEMS],
     stem_level: [Smooth; STEMS],
 }
@@ -205,7 +205,6 @@ impl Deck {
             loop_in: None,
             hand: None,
             fade: (0.0, 0.0),
-            stem_gain: [1.0; STEMS],
             muted: [false; STEMS],
             stem_level: [Smooth::new(1.0, 5.0, out_rate); STEMS],
         }
@@ -491,7 +490,7 @@ impl Deck {
             return ([0.0; 2], [0.0; 2]);
         }
         for (i, level) in self.stem_level.iter_mut().enumerate() {
-            level.target = if self.muted[i] { 0.0 } else { self.stem_gain[i] };
+            level.target = if self.muted[i] { 0.0 } else { 1.0 };
             level.next();
         }
         self.advance();

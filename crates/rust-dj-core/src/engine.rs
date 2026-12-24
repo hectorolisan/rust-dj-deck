@@ -49,15 +49,12 @@ pub enum DeckCommand {
     Mute(usize, bool),
     /// Only this stem, or all of them if it already was alone.
     Solo(usize),
-    StemGain(usize, f32),
 }
 
 pub enum Command {
     Deck(usize, DeckCommand),
     /// 0 is the left deck, 1 the right one.
     Crossfader(f32),
-    /// Crossfader for scratching: both decks at full volume except at the ends.
-    SharpCurve(bool),
     Master(f32),
     /// Volume of the headphones.
     Phones(f32),
@@ -135,7 +132,7 @@ pub struct DeckState {
     loop_start: F64,
     loop_end: F64,
     pub trim: F32,
-    pub eq: [F32; 3],
+    pub eq: [F32; 2],
     pub filter: F32,
     pub volume: F32,
     pub pfl: Flag,
@@ -143,7 +140,6 @@ pub struct DeckState {
     fx_target: AtomicU32,
     pub has_stems: Flag,
     pub muted: [Flag; STEMS],
-    pub stem_gain: [F32; STEMS],
     /// Peak of the last block, after the trim.
     pub level: F32,
 }
@@ -189,7 +185,6 @@ impl DeckState {
 pub struct State {
     pub decks: [DeckState; DECKS],
     pub crossfader: F32,
-    pub sharp_curve: Flag,
     pub master: F32,
     pub phones: F32,
     /// The sound card of the board applies its own master and headphone knobs: here they are only shown.
@@ -228,11 +223,7 @@ fn knob_gain(knob: f32, max: f32) -> f32 {
 }
 
 /// Gains of both decks for a crossfader position from 0 to 1. Both play in full in the middle.
-fn crossfade(x: f32, sharp: bool) -> [f32; DECKS] {
-    if sharp {
-        const CUT: f32 = 0.04;
-        return [((1.0 - x) / CUT).min(1.0), (x / CUT).min(1.0)];
-    }
+fn crossfade(x: f32) -> [f32; DECKS] {
     let (right, left) = (x * std::f32::consts::FRAC_PI_2).sin_cos();
     [left, right].map(|g| (g * std::f32::consts::SQRT_2).min(1.0))
 }
@@ -242,7 +233,7 @@ struct Channel {
     synced: bool,
     trim: f32,
     trim_level: Smooth,
-    eq_knobs: [f32; 3],
+    eq_knobs: [f32; 2],
     eq: Eq,
     filter: Filter,
     volume: f32,
@@ -261,7 +252,7 @@ impl Channel {
             synced: false,
             trim: 0.5,
             trim_level: Smooth::new(1.0, 5.0, rate),
-            eq_knobs: [0.5; 3],
+            eq_knobs: [0.5; 2],
             eq: Eq::new(rate),
             filter: Filter::new(rate),
             volume: 1.0,
@@ -303,7 +294,6 @@ pub struct Engine {
     state: Arc<State>,
     channels: [Channel; DECKS],
     crossfader: f32,
-    sharp: bool,
     fade: [Smooth; DECKS],
     master: f32,
     master_level: Smooth,
@@ -327,7 +317,6 @@ impl Engine {
             state: state.clone(),
             channels: std::array::from_fn(|_| Channel::new(rate)),
             crossfader: 0.5,
-            sharp: false,
             fade: [Smooth::new(1.0, 2.0, rate); DECKS],
             master: 1.0,
             master_level: Smooth::new(1.0, 5.0, rate),
@@ -487,7 +476,6 @@ impl Engine {
                 let alone = std::array::from_fn(|i| i != stem);
                 ch.deck.muted = if ch.deck.muted == alone { [false; STEMS] } else { alone };
             }
-            C::StemGain(stem, gain) => ch.deck.stem_gain[stem] = gain,
         }
     }
 
@@ -495,7 +483,6 @@ impl Engine {
         match command {
             Command::Deck(d, command) => self.deck_command(d, command),
             Command::Crossfader(x) => self.crossfader = x.clamp(0.0, 1.0),
-            Command::SharpCurve(on) => self.sharp = on,
             Command::Master(v) => self.master = v.clamp(0.0, 1.0),
             Command::Phones(v) => self.phones_volume = v.clamp(0.0, 1.0),
             Command::LoadSample(i, sound) => {
@@ -539,7 +526,7 @@ impl Engine {
         let volume = |v: f32| if self.state.board_volume.get() { 1.0 } else { v * v };
         self.master_level.target = volume(self.master);
         self.phones_level.target = volume(self.phones_volume);
-        let gains = crossfade(self.crossfader, self.sharp);
+        let gains = crossfade(self.crossfader);
         for (fade, gain) in self.fade.iter_mut().zip(gains) {
             fade.target = gain;
         }
@@ -607,7 +594,7 @@ impl Engine {
             s.pfl.set(ch.pfl);
             s.fx_target.store(ch.fx_target.unwrap_or(STEMS) as u32, Relaxed);
             s.has_stems.set(deck.stems.is_some());
-            for i in 0..3 {
+            for i in 0..2 {
                 s.eq[i].set(ch.eq_knobs[i]);
             }
             for i in 0..FX {
@@ -615,14 +602,12 @@ impl Engine {
             }
             for i in 0..STEMS {
                 s.muted[i].set(deck.muted[i]);
-                s.stem_gain[i].set(deck.stem_gain[i]);
             }
             s.level.set(ch.peak.max(s.level.get() * fall));
             ch.peak = 0.0;
         }
         let s = &self.state;
         s.crossfader.set(self.crossfader);
-        s.sharp_curve.set(self.sharp);
         s.master.set(self.master);
         s.phones.set(self.phones_volume);
         s.level.set(peak.max(s.level.get() * fall));
@@ -660,16 +645,13 @@ mod tests {
     }
 
     #[test]
-    fn crossfader_curves() {
-        for sharp in [false, true] {
-            assert_eq!(crossfade(0.0, sharp)[1], 0.0);
-            assert!(crossfade(1.0, sharp)[0] < 1e-6);
-            for g in crossfade(0.5, sharp) {
-                assert!((g - 1.0).abs() < 1e-5);
-            }
+    fn crossfader_plays_both_in_the_middle() {
+        assert_eq!(crossfade(0.0)[1], 0.0);
+        assert!(crossfade(1.0)[0] < 1e-6);
+        assert!(crossfade(0.25)[1] < 0.6);
+        for g in crossfade(0.5) {
+            assert!((g - 1.0).abs() < 1e-5);
         }
-        assert!(crossfade(0.25, false)[1] < 0.6);
-        assert_eq!(crossfade(0.25, true)[1], 1.0);
     }
 
     #[test]

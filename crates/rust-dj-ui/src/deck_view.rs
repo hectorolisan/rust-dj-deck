@@ -17,11 +17,14 @@ use rust_dj_core::library::Library;
 use rust_dj_core::stems::Progress;
 use std::time::Instant;
 
-const GAP: f32 = 6.0;
+pub const GAP: f32 = 6.0;
 /// Width of the tempo fader.
 const TEMPO: f32 = 44.0;
+/// Height of the transport, and of the rows under it.
+const TRANSPORT: f32 = 46.0;
+const ROW: f32 = 32.0;
 /// Rows from the transport down, with their gaps.
-const ROWS: f32 = 34.0 + 24.0 + 26.0 + 24.0 + 14.0 + 24.0 * 3.0 + 7.0 * GAP;
+const ROWS: f32 = TRANSPORT + 5.0 * (ROW + GAP);
 /// The same for both decks and the mixer, with a track or without it.
 pub const HEIGHT: f32 = 40.0 + 34.0 + 2.0 * GAP + ROWS;
 
@@ -227,7 +230,13 @@ impl DeckView {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         // Rows are as high as what they hold.
         ui.spacing_mut().interact_size.y = 0.0;
-        self.header(ui, p, state, color);
+        let bpm = self.header(ui, p, state, deck).on_hover_text(t(
+            "Clic: corregir el BPM y el beat",
+            "Click: correct the BPM and the beat",
+        ));
+        Popup::menu(&bpm)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| changed = self.grid_menu(ui, remote, deck, library));
         let overview = self.loaded.as_ref().map_or(&[][..], |l| &l.overview);
         if let Some(to) = wave::whole(ui, p, color, overview, state, self.position) {
             send(C::Seek(to));
@@ -240,22 +249,19 @@ impl DeckView {
                 hot_cues(ui, p, state, &send);
                 stems(ui, p, state, jobs, &send);
                 effects(ui, p, state, &send);
-                ui.horizontal(|ui| {
-                    let size = cell(ui, 2, 24.0);
-                    let grid = Pad::new(t("Rejilla", "Grid"), p.brand, false).show(ui, size);
-                    Popup::menu(&grid).show(|ui| changed = self.grid_menu(ui, remote, deck, library));
-                    let platter = Pad::new("Motor", p.brand, false).show(ui, size);
-                    Popup::menu(&platter)
-                        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                        .show(|ui| motor(ui, state, &send));
-                });
+                let platter = Pad::new("Motor", p.brand, false).show(ui, cell(ui, 1, ROW));
+                Popup::menu(&platter)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| motor(ui, state, &send));
             });
             tempo(ui, p, state, panel, &send);
         });
         changed
     }
 
-    fn header(&self, ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32) {
+    /// Returns the BPM, which opens its menu.
+    fn header(&self, ui: &mut egui::Ui, p: &Palette, state: &DeckState, deck: usize) -> egui::Response {
+        let color = deck_color(p, deck);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let (numbers, clock) = (86.0, 78.0);
         let text = Rect::from_min_size(rect.min, vec2(rect.width() - numbers - clock - GAP, 20.0));
@@ -301,6 +307,13 @@ impl DeckView {
             let at = pos2(x, rect.top() + 30.0);
             painter.text(at, Align2::RIGHT_CENTER, small, theme::mono(10.0), p.muted);
         }
+        let place = Rect::from_min_max(pos2(rect.right() - numbers + GAP, rect.top()), rect.max);
+        let sense = if state.track().is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        ui.interact(place, ui.scope_id().with(("bpm", deck)), sense)
     }
 }
 
@@ -328,7 +341,7 @@ fn held(ui: &egui::Ui, response: &egui::Response, send: impl Fn(bool)) {
 
 fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, 4, 34.0);
+        let size = cell(ui, 4, TRANSPORT);
         let loaded = state.track().is_some();
         let cue = Pad::new("CUE", p.tint("orange"), loaded && !state.playing.get()).enabled(loaded);
         let cue = cue.show(ui, size);
@@ -349,7 +362,7 @@ fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, 
 
 fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, 5, 24.0);
+        let size = cell(ui, 5, ROW);
         let color = p.tint("green");
         let label = format!("LOOP {}", widgets::beats(state.loop_beats.get()));
         let pads = [
@@ -369,7 +382,7 @@ fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
 
 fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, HOT_CUES, 26.0);
+        let size = cell(ui, HOT_CUES, ROW);
         for (i, color) in CUE_COLORS.iter().enumerate() {
             let set = state.cue(i).is_some();
             let text = (i + 1).to_string();
@@ -388,66 +401,29 @@ fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)
     });
 }
 
-/// Always takes the same room, with stems or without them.
+/// Without stems any of the pads makes them, and the row fills up as they come.
 fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &impl Fn(C)) {
     let ready = state.has_stems.get();
-    let size = cell(ui, STEMS, 24.0);
-    ui.horizontal(|ui| {
-        for stem in PAD_STEMS {
-            let muted = state.muted[stem].get();
-            let pad = Pad::new(stem_name(stem), p.tint(STEM_COLORS[stem]), ready && !muted);
-            let pad = pad.soft().enabled(ready).show(ui, size).on_hover_text(t(
+    let track = state.track();
+    let progress = track.filter(|_| !ready).and_then(|id| jobs.separating(id));
+    let percent = |v: f32| format!("{:.0} %", v * 100.0);
+    let (help, done) = match progress {
+        _ if ready => (
+            t(
                 "Clic: silenciar. Clic derecho: solo esta",
                 "Click: mute. Right click: solo",
-            ));
-            if pad.clicked() {
-                send(C::Mute(stem, !muted));
-            }
-            if pad.secondary_clicked() {
-                send(C::Solo(stem));
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(ready, |ui| {
-            for stem in PAD_STEMS {
-                let gain = state.stem_gain[stem].get();
-                if let Some(v) = widgets::fader(ui, p, stem_name(stem), gain, 1.0, vec2(size.x, 14.0)) {
-                    send(C::StemGain(stem, v));
-                }
-            }
-        });
-    });
-    if !ready {
-        prepare(ui, p, jobs, state.track());
-        return;
-    }
-    ui.horizontal(|ui| {
-        let size = cell(ui, 2, 24.0);
-        let muted: [bool; STEMS] = std::array::from_fn(|i| state.muted[i].get());
-        // Vocals are the last stem.
-        let modes = [
-            ("Acapella", [true, true, true, false]),
-            ("Instrumental", [false, false, false, true]),
-        ];
-        for (text, wanted) in modes {
-            let on = muted == wanted;
-            if Pad::new(text, p.tint("pink"), on).show(ui, size).clicked() {
-                for (stem, mute) in wanted.into_iter().enumerate() {
-                    send(C::Mute(stem, mute && !on));
-                }
-            }
-        }
-    });
-}
-
-/// Asks for the stems and tells how they go.
-fn prepare(ui: &mut egui::Ui, p: &Palette, jobs: &Jobs, track: Option<i64>) {
-    let size = vec2(ui.available_width(), 24.0);
-    let progress = track.and_then(|id| jobs.separating(id));
-    let percent = |v: f32| format!("{:.0} %", v * 100.0);
-    let (text, done) = match progress {
-        None => (t("Preparar stems", "Prepare stems").into(), 0.0),
+            )
+            .into(),
+            0.0,
+        ),
+        None => (
+            t(
+                "Clic: separar voz, melodía, bajo y batería. La primera vez descarga el modelo (166 MB)",
+                "Click: split vocals, melody, bass and drums. The first time it downloads the model (166 MB)",
+            )
+            .into(),
+            0.0,
+        ),
         Some(Progress::Waiting) => (t("Stems en cola", "Stems queued").into(), 0.0),
         Some(Progress::Downloading(v)) => (
             format!("{} {}", t("Descargando modelo", "Downloading model"), percent(v)),
@@ -455,21 +431,30 @@ fn prepare(ui: &mut egui::Ui, p: &Palette, jobs: &Jobs, track: Option<i64>) {
         ),
         Some(Progress::Separating(v)) => (format!("{} {}", t("Separando stems", "Splitting stems"), percent(v)), v),
     };
-    let pad = Pad::new(&text, p.brand, false).enabled(track.is_some() && progress.is_none());
-    let pad = pad.show(ui, size).on_hover_text(t(
-        "Separa voz, melodía, bajo y batería. La primera vez descarga el modelo (166 MB)",
-        "Splits vocals, melody, bass and drums. The first time it downloads the model (166 MB)",
-    ));
-    let bar = Rect::from_min_size(pad.rect.min, vec2(size.x * done, size.y));
-    ui.painter().rect_filled(bar, 6, p.brand.gamma_multiply(0.25));
-    if let Some(id) = track.filter(|_| pad.clicked()) {
-        jobs.separate(id);
-    }
+    ui.horizontal(|ui| {
+        let size = cell(ui, STEMS, ROW);
+        for (i, stem) in PAD_STEMS.into_iter().enumerate() {
+            let muted = state.muted[stem].get();
+            let color = p.tint(STEM_COLORS[stem]);
+            let pad = Pad::new(stem_name(stem), color, ready && !muted).soft();
+            let pad = pad.enabled(track.is_some() && progress.is_none()).show(ui, size);
+            let filled = (done * STEMS as f32 - i as f32).clamp(0.0, 1.0);
+            let bar = Rect::from_min_size(pad.rect.min, vec2(size.x * filled, size.y));
+            ui.painter().rect_filled(bar, 6, color.gamma_multiply(0.22));
+            let pad = pad.on_hover_text(&help);
+            match track {
+                Some(id) if !ready && pad.clicked() => jobs.separate(id),
+                _ if ready && pad.clicked() => send(C::Mute(stem, !muted)),
+                _ if ready && pad.secondary_clicked() => send(C::Solo(stem)),
+                _ => {}
+            }
+        }
+    });
 }
 
 fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, FX_NAMES.len() + 1, 24.0);
+        let size = cell(ui, FX_NAMES.len() + 1, ROW);
         for (i, name) in FX_NAMES.iter().enumerate() {
             let on = state.fx[i].get();
             if Pad::new(name, p.tint("indigo"), on).show(ui, size).clicked() {
@@ -533,12 +518,12 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
             FontId::proportional(10.0),
             p.muted,
         );
-        let size = vec2(TEMPO, ROWS - 12.0 - 24.0 - 2.0 * GAP);
+        let size = vec2(TEMPO, ROWS - 12.0 - ROW - 2.0 * GAP);
         if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size) {
             send(C::Tempo(1.0 + (0.5 - f64::from(v)) * 2.0 * range));
         }
         ui.horizontal(|ui| {
-            let size = cell(ui, 2, 24.0);
+            let size = cell(ui, 2, ROW);
             for (text, seconds) in [("-", -0.01), ("+", 0.01)] {
                 if Pad::new(text, p.brand, false).show(ui, size).clicked() {
                     send(C::Nudge(seconds));

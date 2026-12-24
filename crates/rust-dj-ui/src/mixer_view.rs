@@ -1,15 +1,16 @@
 //! Mixer between the decks, and the sampler.
 
-use crate::deck_view::deck_color;
+use crate::deck_view::{GAP, HEIGHT, deck_color};
 use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{self, Pad};
-use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, RichText, Sense, Vec2, pos2, vec2};
+use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2, vec2};
 use rust_dj_core::engine::{Command, DeckCommand as C, Remote, SAMPLES};
 
 pub const WIDTH: f32 = 250.0;
 /// From one row of knobs to the next.
-const ROW: f32 = 54.0;
+const ROW: f32 = (HEIGHT - KNOB.y - CROSSFADER - GAP) / 3.0;
+const CROSSFADER: f32 = 24.0;
 const KNOB: Vec2 = vec2(44.0, 46.0);
 
 /// Four columns: knobs, fader, fader and knobs. The meters go in the middle.
@@ -34,12 +35,12 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
         }
     };
     knob(0, "GAIN", state.trim.get(), &C::Trim);
-    for (row, band, label) in [(1, 2, "HIGH"), (2, 1, "MID"), (3, 0, "LOW")] {
+    for (row, band, label) in [(1, 1, "HIGH"), (2, 0, "LOW")] {
         knob(row, label, state.eq[band].get(), &|v| C::Eq(band, v));
     }
-    knob(4, "FILTER", state.filter.get(), &C::Filter);
+    knob(3, "FILTER", state.filter.get(), &C::Filter);
 
-    let size = vec2(28.0, ROW * 3.0 - 6.0);
+    let size = vec2(28.0, ROW * 2.0 - GAP);
     let place = Rect::from_min_size(cell(area, fader, 1).center_top() - vec2(size.x / 2.0, 0.0), size);
     let moved = widgets::at(ui, place, layout, |ui| {
         widgets::fader(ui, p, "Volume", state.volume.get(), 1.0, size)
@@ -47,7 +48,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     if let Some(v) = moved {
         remote.deck(d, C::Volume(v));
     }
-    let place = Rect::from_center_size(cell(area, fader, 4).center(), vec2(52.0, 24.0));
+    let place = Rect::from_center_size(cell(area, fader, 3).center(), vec2(52.0, 24.0));
     let pfl = widgets::at(ui, place, layout, |ui| {
         Pad::new("PFL", p.tint("amber"), state.pfl.get()).show(ui, place.size())
     });
@@ -62,7 +63,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
 pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     let state = &remote.state;
     let layout = Layout::top_down(Align::Center);
-    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 4.0 + KNOB.y), Sense::hover());
+    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 3.0 + KNOB.y), Sense::hover());
     channel(ui, p, remote, 0, area);
     channel(ui, p, remote, 1, area);
     let master = Command::Master as fn(f32) -> Command;
@@ -84,14 +85,14 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     }
     let levels = [&state.decks[0].level, &state.level, &state.decks[1].level];
     for (level, x) in levels.into_iter().zip([-10.0, 0.0, 10.0]) {
-        let size = vec2(6.0, ROW * 3.0 - 6.0);
+        let size = vec2(6.0, ROW * 2.0 - GAP);
         let center = pos2(area.center().x + x, area.top() + ROW + size.y / 2.0);
         widgets::at(ui, Rect::from_center_size(center, size), layout, |ui| {
             widgets::meter(ui, p, level.get(), size);
         });
     }
 
-    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, 24.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, CROSSFADER), Sense::hover());
     for (d, name, side) in [(0, "A", rect.left() + 8.0), (1, "B", rect.right() - 8.0)] {
         ui.painter().text(
             pos2(side, rect.center().y),
@@ -108,11 +109,6 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     if let Some(v) = moved {
         remote.send(Command::Crossfader(v));
     }
-    let sharp = state.sharp_curve.get();
-    let text = t("Corte rápido (scratch)", "Sharp cut (scratch)");
-    if Pad::new(text, p.brand, sharp).show(ui, vec2(WIDTH, 24.0)).clicked() {
-        remote.send(Command::SharpCurve(!sharp));
-    }
 }
 
 pub enum SampleAction {
@@ -120,14 +116,25 @@ pub enum SampleAction {
     Clear(usize),
 }
 
-/// Row of samples: the first half goes to the pads of the left deck. `names` are empty for the free ones.
-pub fn sampler(ui: &mut egui::Ui, p: &Palette, remote: &Remote, names: &[String; SAMPLES]) -> Option<SampleAction> {
+/// Samples of each deck under its card, which is `side` wide, like on the pads of the board.
+/// `names` are empty for the free ones.
+pub fn sampler(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    remote: &Remote,
+    names: &[String; SAMPLES],
+    side: f32,
+) -> Option<SampleAction> {
+    const PADS: usize = SAMPLES / 2;
     let mut action = None;
     ui.horizontal(|ui| {
-        ui.label(RichText::new("SAMPLER").small().color(p.muted));
-        let gaps = ui.spacing().item_spacing.x * (SAMPLES - 1) as f32;
-        let size = vec2((ui.available_width() - gaps) / SAMPLES as f32, 24.0);
+        let gap = ui.spacing().item_spacing.x;
+        let size = vec2((side - gap * (PADS - 1) as f32) / PADS as f32, 24.0);
+        let middle = ui.available_width() - 2.0 * side - gap;
         for (i, name) in names.iter().enumerate() {
+            if i == PADS {
+                ui.add_space(middle);
+            }
             let playing = remote.state.samples[i].get();
             let text: String = if name.is_empty() {
                 "+".into()
@@ -144,6 +151,7 @@ pub fn sampler(ui: &mut egui::Ui, p: &Palette, remote: &Remote, names: &[String;
                 }
             }
             if name.is_empty() {
+                pad.on_hover_text(t("Cargar un sample", "Load a sample"));
                 continue;
             }
             pad.context_menu(|ui| {

@@ -26,6 +26,8 @@ pub enum Event {
     Assist,
     Load(usize),
     Unload(usize),
+    /// Make the stems of the track on this deck.
+    Separate(usize),
 }
 
 /// Choices of the interface that change what the board does or shows.

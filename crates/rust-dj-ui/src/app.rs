@@ -188,6 +188,11 @@ impl App {
                     self.remote.deck(deck, DeckCommand::Load(None));
                 }
             }
+            Event::Separate(deck) => {
+                if let Some(id) = self.remote.state.decks[deck].track() {
+                    self.jobs.separate(id);
+                }
+            }
             Event::Assist => self.panel.set_assist(!self.panel.assist()),
             Event::Expand => self.expanded = !self.expanded,
             other => self.browser.control(other),
@@ -337,8 +342,9 @@ impl App {
             }
         }
         let gap = ui.spacing().item_spacing.x;
-        // Cards add their margins and borders.
-        let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap - 66.0) / 2.0;
+        // Margins and borders of a card.
+        const FRAME: f32 = 22.0;
+        let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap - 3.0 * FRAME) / 2.0;
         let (jobs, panel) = (self.jobs.clone(), self.panel.clone());
         let mut results = vec![];
         ui.horizontal_top(|ui| {
@@ -366,7 +372,7 @@ impl App {
                 self.jobs.touch();
             }
         }
-        if let Some(action) = mixer_view::sampler(ui, p, &remote, &self.samples) {
+        if let Some(action) = mixer_view::sampler(ui, p, &remote, &self.samples, side + FRAME) {
             self.sample(action);
         }
     }
