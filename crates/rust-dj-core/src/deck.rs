@@ -97,6 +97,61 @@ const MAX_BEND: f64 = 0.4;
 const JUMP: f64 = 0.005;
 pub const LOOP_BEATS: std::ops::RangeInclusive<f64> = 0.125..=32.0;
 
+/// Longest brake or spin-up, in seconds.
+pub const MAX_MOTOR: f32 = 4.0;
+/// The brake button stops in this time when pausing is instant.
+const DEFAULT_BRAKE: f32 = 1.0;
+
+/// How the platter loses speed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Curve {
+    Linear,
+    /// Falls fast and lingers, like a tape.
+    Exponential,
+    /// Heavy at first and at the end, like a turntable.
+    #[default]
+    Turntable,
+}
+
+impl From<u32> for Curve {
+    fn from(index: u32) -> Self {
+        match index {
+            0 => Self::Linear,
+            1 => Self::Exponential,
+            _ => Self::Turntable,
+        }
+    }
+}
+
+impl Curve {
+    /// Speed left, from 1 to 0, after a part of the braking time.
+    fn left(self, t: f64) -> f64 {
+        const TAIL: f64 = 0.018_315_638_888_734_18;
+        match self {
+            Self::Linear => 1.0 - t,
+            // e^-4t, shifted so it reaches zero.
+            Self::Exponential => ((-4.0 * t).exp() - TAIL) / (1.0 - TAIL),
+            Self::Turntable => 0.5 + 0.5 * (std::f64::consts::PI * t).cos(),
+        }
+    }
+}
+
+/// Seconds that the platter takes to stop and to start, 0 for at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Motor {
+    pub brake: f32,
+    pub spin_up: f32,
+    pub curve: Curve,
+}
+
+/// A brake or spin-up under way.
+#[derive(Clone, Copy)]
+struct Ramp {
+    from: f64,
+    elapsed: f64,
+    seconds: f64,
+}
+
 pub struct Deck {
     out_rate: f64,
     pub track: Option<Arc<Track>>,
@@ -109,6 +164,8 @@ pub struct Deck {
     pub tempo: f64,
     speed: f64,
     bend: f64,
+    pub motor: Motor,
+    ramp: Option<Ramp>,
     pub cue: f64,
     /// CUE or a hot cue is held on a stopped deck: where to go back on release.
     preview: Option<f64>,
@@ -138,6 +195,8 @@ impl Deck {
             tempo: 1.0,
             speed: 0.0,
             bend: 0.0,
+            motor: Motor::default(),
+            ramp: None,
             cue: 0.0,
             preview: None,
             bounds: None,
@@ -161,6 +220,7 @@ impl Deck {
         self.playing = false;
         self.speed = 0.0;
         self.bend = 0.0;
+        self.ramp = None;
         self.preview = None;
         self.bounds = None;
         self.looping = false;
@@ -198,13 +258,41 @@ impl Deck {
         // PLAY while CUE is held keeps the track going.
         if self.preview.take().is_none() {
             self.playing = !self.playing;
+            let seconds = if self.playing {
+                self.motor.spin_up
+            } else {
+                self.motor.brake
+            };
+            self.start_ramp(seconds);
         }
+    }
+
+    /// The brake button: stops slowly even if pausing is instant. Again, or PLAY, takes the track back.
+    pub fn brake(&mut self) {
+        let instant = self.motor.brake <= 0.0;
+        self.play_pause();
+        if !self.playing && instant {
+            self.start_ramp(DEFAULT_BRAKE);
+        }
+    }
+
+    pub fn braking(&self) -> bool {
+        self.ramp.is_some() && !self.playing
+    }
+
+    fn start_ramp(&mut self, seconds: f32) {
+        self.ramp = (seconds > 0.0 && self.track.is_some()).then_some(Ramp {
+            from: self.speed,
+            elapsed: 0.0,
+            seconds: f64::from(seconds.min(MAX_MOTOR)),
+        });
     }
 
     /// Plays from the cue point, again and again with each press.
     pub fn stutter(&mut self) {
         if self.track.is_some() {
             self.preview = None;
+            self.ramp = None;
             self.seek(self.cue);
             self.playing = true;
         }
@@ -213,6 +301,7 @@ impl Deck {
     fn preview(&mut self, at: f64) {
         self.jump(at);
         self.preview = Some(at);
+        self.ramp = None;
         self.playing = true;
     }
 
@@ -227,8 +316,9 @@ impl Deck {
         if !down {
             self.release();
         } else if self.track.is_none() {
-        } else if self.playing {
+        } else if self.playing || self.braking() {
             self.preview = None;
+            self.ramp = None;
             self.playing = false;
             self.seek(self.cue);
         } else {
@@ -308,6 +398,7 @@ impl Deck {
 
     pub fn touch(&mut self, down: bool) {
         self.hand = (down && self.track.is_some()).then_some(self.pos);
+        self.ramp = None;
     }
 
     /// Moves the record under the hand, or the stopped record.
@@ -339,7 +430,16 @@ impl Deck {
             } else {
                 0.0
             };
-            self.speed += (target - self.speed) * dt / SPIN;
+            if let Some(ramp) = &mut self.ramp {
+                ramp.elapsed += dt;
+                let left = self.motor.curve.left((ramp.elapsed / ramp.seconds).min(1.0));
+                self.speed = target + (ramp.from - target) * left;
+                if ramp.elapsed >= ramp.seconds {
+                    self.ramp = None;
+                }
+            } else {
+                self.speed += (target - self.speed) * dt / SPIN;
+            }
             self.bend -= self.bend * dt / BEND_FADE;
         }
         self.pos += self.speed * dt;
@@ -347,6 +447,7 @@ impl Deck {
         if self.pos >= end || self.pos < 0.0 {
             self.pos = self.pos.clamp(0.0, end);
             self.speed = 0.0;
+            self.ramp = None;
             if self.hand.is_none() && self.pos > 0.0 {
                 self.playing = false;
             }
@@ -444,6 +545,100 @@ mod tests {
         run(&mut d, 1.0);
         assert!((d.pos - 3.0).abs() < 0.02);
         assert!(d.run(None).0[0].abs() < 1e-3);
+    }
+
+    /// A deck at `tempo` that has just been stopped, with what it sounds like until it is silent.
+    fn stopped(curve: Curve, brake: f32, tempo: f64) -> (Deck, Vec<f32>) {
+        let mut d = deck(20);
+        d.motor = Motor {
+            brake,
+            spin_up: 0.0,
+            curve,
+        };
+        d.tempo = tempo;
+        d.play_pause();
+        run(&mut d, 1.0);
+        d.play_pause();
+        let sound = (0..RATE * 5).map(|_| d.run(None).0[0]).collect();
+        (d, sound)
+    }
+
+    #[test]
+    fn pause_without_brake_is_instant() {
+        let (d, sound) = stopped(Curve::Linear, 0.0, 1.0);
+        // The 4 ms it moves after the stop are the ones it lost at the start. The declick is over in 50 ms.
+        assert!((d.pos - 1.0).abs() < 0.001, "{}", d.pos);
+        assert!(sound[2205..].iter().all(|x| x.abs() < 1e-3));
+    }
+
+    #[test]
+    fn brake_slows_down_without_clicks() {
+        for (curve, tempo) in [
+            (Curve::Linear, 1.0),
+            (Curve::Exponential, 1.08),
+            (Curve::Turntable, 0.92),
+        ] {
+            let (d, sound) = stopped(curve, 2.0, tempo);
+            // Ground covered: half of the way at full speed, less for the curve that falls first.
+            let share = if curve == Curve::Exponential { 0.236 } else { 0.5 };
+            let expected = tempo * (1.0 + 2.0 * share);
+            assert!((d.pos - expected).abs() < 0.02, "{curve:?}: {} {expected}", d.pos);
+            assert_eq!(d.speed, 0.0);
+            assert!(!d.braking() && !d.playing);
+            let step = sound.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(step < 0.002, "{curve:?}: {step}");
+            assert_eq!(sound[RATE as usize * 3], 0.0);
+        }
+    }
+
+    #[test]
+    fn brake_only_goes_down() {
+        for curve in [Curve::Linear, Curve::Exponential, Curve::Turntable] {
+            let steps: Vec<f64> = (0..=100).map(|i| curve.left(f64::from(i) / 100.0)).collect();
+            assert!((steps[0] - 1.0).abs() < 1e-9 && steps[100].abs() < 1e-9);
+            assert!(steps.windows(2).all(|w| w[1] <= w[0]), "{curve:?}");
+            assert_eq!(Curve::from(curve as u32), curve);
+        }
+    }
+
+    #[test]
+    fn play_cancels_the_brake() {
+        let mut d = deck(20);
+        d.motor.brake = 2.0;
+        d.play_pause();
+        run(&mut d, 1.0);
+        d.play_pause();
+        run(&mut d, 1.0);
+        assert!(d.braking() && d.speed > 0.4 && d.speed < 0.6);
+        d.play_pause();
+        assert!(d.playing && !d.braking());
+        run(&mut d, 0.1);
+        assert!((d.speed - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spin_up_starts_slowly() {
+        let mut d = deck(20);
+        d.motor.spin_up = 1.0;
+        d.motor.curve = Curve::Linear;
+        d.play_pause();
+        run(&mut d, 1.0);
+        assert!((d.pos - 0.5).abs() < 0.01, "{}", d.pos);
+        run(&mut d, 1.0);
+        assert!((d.pos - 1.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn brake_button_works_without_a_time() {
+        let mut d = deck(20);
+        d.play_pause();
+        run(&mut d, 1.0);
+        d.brake();
+        run(&mut d, 0.5);
+        assert!(d.braking() && d.speed > 0.4);
+        // CUE goes back at once instead of moving the cue point.
+        d.cue(true);
+        assert_eq!((d.pos, d.playing, d.braking()), (0.0, false, false));
     }
 
     #[test]

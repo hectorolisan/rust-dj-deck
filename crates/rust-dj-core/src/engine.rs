@@ -1,7 +1,7 @@
 //! The mixer that runs in the audio callback, and the `Remote` that everything else uses to drive it.
 //! The callback never locks, allocates or frees: commands come in and old sounds go out through lock-free queues.
 
-use crate::deck::{Audio, Deck, Grid, HOT_CUES, STEMS, Stems, Track};
+use crate::deck::{Audio, Curve, Deck, Grid, HOT_CUES, MAX_MOTOR, Motor, STEMS, Stems, Track};
 use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -18,6 +18,9 @@ pub enum DeckCommand {
     Stems(i64, Arc<Stems>),
     Grid(i64, Option<Grid>),
     PlayPause,
+    /// Slows down to a stop like a turntable, or takes the track back.
+    Brake,
+    Motor(Motor),
     /// Plays from the cue point.
     Stutter,
     Cue(bool),
@@ -118,6 +121,10 @@ pub struct DeckState {
     pub position: F64,
     pub seconds: F64,
     pub playing: Flag,
+    pub braking: Flag,
+    brake: F32,
+    spin_up: F32,
+    curve: AtomicU32,
     pub tempo: F64,
     pub synced: Flag,
     bpm: F64,
@@ -155,6 +162,14 @@ impl DeckState {
             bpm,
             first: self.first_beat.get(),
         })
+    }
+
+    pub fn motor(&self) -> Motor {
+        Motor {
+            brake: self.brake.get(),
+            spin_up: self.spin_up.get(),
+            curve: Curve::from(self.curve.load(Relaxed)),
+        }
     }
 
     pub fn cue(&self, slot: usize) -> Option<f64> {
@@ -395,6 +410,19 @@ impl Engine {
                     self.align(d);
                 }
             }
+            C::Brake => {
+                ch.deck.brake();
+                if ch.synced && ch.deck.playing {
+                    self.align(d);
+                }
+            }
+            C::Motor(m) => {
+                ch.deck.motor = Motor {
+                    brake: m.brake.clamp(0.0, MAX_MOTOR),
+                    spin_up: m.spin_up.clamp(0.0, MAX_MOTOR),
+                    curve: m.curve,
+                }
+            }
             C::Stutter => ch.deck.stutter(),
             C::Cue(down) => ch.deck.cue(down),
             C::Seek(to) => ch.deck.seek(to),
@@ -544,6 +572,10 @@ impl Engine {
             s.position.set(deck.pos);
             s.seconds.set(deck.seconds());
             s.playing.set(deck.playing);
+            s.braking.set(deck.braking());
+            s.brake.set(deck.motor.brake);
+            s.spin_up.set(deck.motor.spin_up);
+            s.curve.store(deck.motor.curve as u32, Relaxed);
             s.tempo.set(deck.tempo);
             s.synced.set(ch.synced);
             s.first_beat.set(deck.grid.map_or(0.0, |g| g.first));

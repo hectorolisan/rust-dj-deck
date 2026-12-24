@@ -1,6 +1,6 @@
 //! The audio callback must not allocate or free.
 
-use rust_dj_core::deck::{Audio, Grid, HOT_CUES, Stems, Track};
+use rust_dj_core::deck::{Audio, Curve, Grid, HOT_CUES, Motor, Stems, Track};
 use rust_dj_core::engine::{Command, DeckCommand as C, Engine};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -57,6 +57,16 @@ fn callback_does_not_allocate() {
             remote.deck(deck, C::Load(track(round)));
             remote.deck(deck, C::Stems(round, stems()));
             remote.deck(deck, C::Stems(round - 1, stems()));
+            remote.deck(
+                deck,
+                C::Motor(Motor {
+                    brake: 0.1,
+                    spin_up: 0.05,
+                    curve: Curve::Exponential,
+                }),
+            );
+            remote.deck(deck, C::PlayPause);
+            remote.deck(deck, C::Brake);
             remote.deck(deck, C::PlayPause);
             remote.deck(deck, C::Sync);
             remote.deck(deck, C::ToggleLoop);

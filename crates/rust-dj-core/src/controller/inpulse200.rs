@@ -96,12 +96,8 @@ impl Mapper {
         match status & 0xF0 {
             0x80 | 0x90 => match part {
                 0 | 3 => self.shared_button(part == 3, number, down, act),
-                1 | 2 => self.deck_button(part - 1, false, number, down, state, |c| {
-                    act(c);
-                }),
-                4 | 5 => self.deck_button(part - 4, true, number, down, state, |c| {
-                    act(c);
-                }),
+                1 | 2 => self.deck_button(part - 1, false, number, down, state, act),
+                4 | 5 => self.deck_button(part - 4, true, number, down, state, act),
                 6 | 7 => pad(part - 6, number, down, state, |c| act(Action::Engine(c))),
                 _ => {}
             },
@@ -197,7 +193,8 @@ impl Mapper {
             (false, 0x0A) => deck(C::ScaleLoop(2.0)),
             (true, 0x09) => deck(C::LoopIn),
             (true, 0x0A) => deck(C::LoopOut),
-            (_, 0x0C) => deck(C::Pfl),
+            (false, 0x0C) => deck(C::Pfl),
+            (true, 0x0C) => deck(C::Brake),
             (false, 0x0D) => act(Action::App(Event::Load(d))),
             (true, 0x0D) => act(Action::App(Event::Unload(d))),
             _ => {}
@@ -255,6 +252,7 @@ impl Mapper {
             light(0x91 + n, 0x03, deck.looping.get());
             light(0x94 + n, 0x03, self.vinyl[d]);
             light(0x91 + n, 0x0C, deck.pfl.get());
+            light(0x94 + n, 0x0C, deck.braking.get());
             let [forward, back, slower, faster] = guide(deck, &state.decks[1 - d]);
             light(0x91 + n, 0x1C, forward);
             light(0x91 + n, 0x1D, back);
@@ -463,6 +461,18 @@ mod tests {
         assert_eq!(b.deck(0).tempo.get(), 1.0);
         b.knob(0xB1, 0x08, 7_000);
         assert!(b.deck(0).tempo.get() < 1.0);
+    }
+
+    #[test]
+    fn shift_and_headphones_brake() {
+        let mut b = Board::new();
+        b.press(0x92, 0x07);
+        b.run(50);
+        b.press(0x95, 0x0C);
+        assert!(b.deck(1).braking.get() && b.lit(0x95, 0x0C));
+        assert!(!b.deck(1).pfl.get());
+        b.press(0x92, 0x07);
+        assert!(b.deck(1).playing.get() && !b.deck(1).braking.get());
     }
 
     #[test]
