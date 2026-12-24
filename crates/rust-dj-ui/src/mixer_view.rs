@@ -1,7 +1,6 @@
 //! Mixer between the decks, and the sampler.
 
 use crate::deck_view::{GAP, HEIGHT, deck_color};
-use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{self, Pad};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2, vec2};
@@ -52,15 +51,12 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     let pfl = widgets::at(ui, place, layout, |ui| {
         let (color, on) = (p.tint("amber"), state.pfl.get());
         let pad = Pad::new("", color, on).show(ui, place.size());
-        let label = t("Auriculares", "Headphones");
+        let label = "Headphones";
         pad.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
         widgets::headphones(ui, place.center(), if on { widgets::contrast(color) } else { p.fg });
         pad
     });
-    if pfl
-        .on_hover_text(t("Escuchar en los auriculares", "Listen on the headphones"))
-        .clicked()
-    {
+    if pfl.on_hover_text("Listen on the headphones").clicked() {
         remote.deck(d, C::Pfl);
     }
 }
@@ -156,17 +152,17 @@ pub fn sampler(
                 }
             }
             if name.is_empty() {
-                pad.on_hover_text(t("Cargar un sample", "Load a sample"));
+                pad.on_hover_text("Load a sample");
                 continue;
             }
             pad.context_menu(|ui| {
-                if ui.button(t("Parar", "Stop")).clicked() {
+                if ui.button("Stop").clicked() {
                     remote.send(Command::StopSample(i));
                 }
-                if ui.button(t("Cambiar archivo", "Change file")).clicked() {
+                if ui.button("Change file").clicked() {
                     action = Some(SampleAction::Pick(i));
                 }
-                if ui.button(t("Quitar", "Remove")).clicked() {
+                if ui.button("Remove").clicked() {
                     action = Some(SampleAction::Clear(i));
                 }
             });

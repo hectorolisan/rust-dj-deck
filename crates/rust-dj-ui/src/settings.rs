@@ -1,80 +1,131 @@
-use crate::i18n::{self, t};
+//! Pieces of the settings panel.
+
 use crate::theme::{self, Palette};
-use eframe::egui::{self, Sense, Stroke, vec2};
-use rust_dj_core::library::Library;
+use crate::widgets;
+use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, vec2};
+use rust_dj_core::deck::{Curve, MAX_MOTOR};
+use rust_dj_core::engine::{DeckCommand, Remote};
 
-/// Look of the app. Empty strings follow the OS.
-#[derive(Clone, Default, PartialEq)]
-pub struct Look {
-    pub theme: String,
-    pub accent: String,
-    pub lang: String,
+pub const WIDTH: f32 = 380.0;
+/// Width of the controls, on the right of their names.
+const CONTROL: f32 = 224.0;
+/// Names of devices are long.
+const DEVICE: f32 = 270.0;
+const ROW: f32 = 30.0;
+
+/// Titled card. The hint says what it is for.
+pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(12.0).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(hint).size(11.0).color(p.muted));
+        });
+    });
+    Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui);
+        });
+    ui.add_space(10.0);
 }
 
-impl Look {
-    pub fn load(library: &Library) -> Self {
-        Self {
-            theme: library.setting("theme"),
-            accent: library.setting("accent"),
-            lang: library.setting("lang"),
-        }
-    }
-
-    fn save(&self, library: &Library) -> rust_dj_core::Result<()> {
-        library.set_setting("theme", &self.theme)?;
-        library.set_setting("accent", &self.accent)?;
-        library.set_setting("lang", &self.lang)
-    }
-
-    pub fn apply(&self, ctx: &egui::Context) {
-        i18n::set(i18n::resolve(&self.lang));
-        theme::set_accent(theme::accent_index(&self.accent));
-        theme::apply_style(ctx);
-        ctx.set_theme(theme::preference(&self.theme));
-    }
+fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let size = vec2(ui.available_width(), ROW);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(size);
+        ui.label(RichText::new(name).size(12.0));
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
 }
 
-fn theme_label(key: &str) -> &'static str {
-    match key {
-        "light" => t("Claro", "Light"),
-        "dark" => t("Oscuro", "Dark"),
-        _ => t("Sistema", "System"),
-    }
+/// One choice out of a few.
+pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, p: &Palette, name: &str, options: &[(T, &str)], value: &mut T) {
+    row(ui, name, |ui| {
+        widgets::segments(ui, p, name, options, value, CONTROL);
+    });
 }
 
-/// Theme, accent and language pickers.
-pub fn show(ui: &mut egui::Ui, p: &Palette, look: &mut Look, library: &Library) -> rust_dj_core::Result<()> {
-    let before = look.clone();
-    ui.label(t("Tema", "Theme"));
-    ui.horizontal(|ui| {
-        for key in theme::THEMES {
-            ui.selectable_value(&mut look.theme, key.to_owned(), theme_label(key));
+/// Selector of the audio output, empty for the one of the system. Returns the new one.
+pub fn output(ui: &mut egui::Ui, p: &Palette, device: &str, devices: &[String]) -> Option<String> {
+    let text = |name: &str| {
+        let name = if name.is_empty() { "System default" } else { name };
+        RichText::new(name.to_owned()).size(12.0)
+    };
+    let mut chosen = None;
+    row(ui, "Device", |ui| {
+        // Menus draw their buttons without a frame.
+        ui.spacing_mut().button_padding = vec2(10.0, 4.0);
+        let widgets = &mut ui.visuals_mut().widgets;
+        for (look, fill) in [
+            (&mut widgets.inactive, 0.07),
+            (&mut widgets.hovered, 0.12),
+            (&mut widgets.open, 0.12),
+        ] {
+            look.weak_bg_fill = p.fg.gamma_multiply(fill);
+            look.bg_stroke = Stroke::new(1.0, p.border);
+            look.corner_radius = 7.into();
+        }
+        egui::ComboBox::from_id_salt("output")
+            .width(DEVICE)
+            .truncate()
+            .selected_text(text(device))
+            .show_ui(ui, |ui| {
+                for name in std::iter::once("").chain(devices.iter().map(String::as_str)) {
+                    if ui.selectable_label(device == name, text(name)).clicked() && device != name {
+                        chosen = Some(name.to_owned());
+                    }
+                }
+            });
+    });
+    chosen
+}
+
+/// Slider for the seconds of the platter, in steps of 50 ms.
+fn seconds(ui: &mut egui::Ui, p: &Palette, name: &str, value: &mut f32) {
+    row(ui, name, |ui| {
+        const TEXT: f32 = 48.0;
+        let text = if *value == 0.0 {
+            "Off".into()
+        } else {
+            format!("{value:.2} s")
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(TEXT, ROW), Sense::hover());
+        ui.painter().text(
+            rect.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            text,
+            theme::mono(11.0),
+            if *value == 0.0 { p.muted } else { p.fg },
+        );
+        let size = vec2(CONTROL - TEXT - ui.spacing().item_spacing.x, 18.0);
+        if let Some(v) = widgets::fader(ui, p, name, *value / MAX_MOTOR, 0.0, size) {
+            *value = (v * MAX_MOTOR * 20.0).round() / 20.0;
         }
     });
-    ui.label(t("Color", "Color"));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, (name, ..)) in theme::ACCENTS.iter().enumerate() {
-            let (rect, r) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-            let color = theme::accent_color(i, ui.ctx().theme());
-            ui.painter().circle_filled(rect.center(), 6.0, color);
-            if i == theme::accent() {
-                ui.painter().circle_stroke(rect.center(), 7.5, Stroke::new(1.0, p.fg));
-            }
-            if r.on_hover_text(*name).clicked() {
-                look.accent = (*name).to_owned();
-            }
-        }
-    });
-    ui.label(t("Idioma", "Language"));
-    ui.horizontal(|ui| {
-        for (key, label) in i18n::choices() {
-            ui.selectable_value(&mut look.lang, key.to_owned(), label);
-        }
-    });
-    if *look != before {
-        look.apply(ui.ctx());
-        look.save(library)?;
+}
+
+/// Vinyl brake and spin-up, one deck at a time.
+pub fn motor(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
+    let id = ui.scope_id().with("motor-deck");
+    let mut deck = ui.data(|d| d.get_temp(id)).unwrap_or(0_usize);
+    choice(ui, p, "Deck", &[(0, "1"), (1, "2")], &mut deck);
+    ui.data_mut(|d| d.insert_temp(id, deck));
+    let old = remote.state.decks[deck].motor();
+    let mut new = old;
+    seconds(ui, p, "Slow down on stop", &mut new.brake);
+    seconds(ui, p, "Speed up on play", &mut new.spin_up);
+    let curves = [
+        (Curve::Linear, "Linear"),
+        (Curve::Exponential, "Exponential"),
+        (Curve::Turntable, "Turntable"),
+    ];
+    choice(ui, p, "Curve", &curves, &mut new.curve);
+    if new != old {
+        remote.deck(deck, DeckCommand::Motor(new));
     }
-    Ok(())
 }

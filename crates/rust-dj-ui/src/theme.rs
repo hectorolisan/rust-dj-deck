@@ -1,6 +1,5 @@
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle, Theme, ThemePreference};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Design tokens, same values as hectorolisan's web projects.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,10 +14,9 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// Named color of `ACCENTS`, for things that keep their own color (stems, hot cues, waveform).
+    /// Color with a name, for things that keep their own (stems, hot cues, waveform).
     pub fn tint(&self, name: &str) -> Color32 {
-        let theme = if self.dark { Theme::Dark } else { Theme::Light };
-        accent_color(accent_index(name), theme)
+        tint(name, self.dark)
     }
 }
 
@@ -46,9 +44,8 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Accent colors from clock-pwa-web: (name, light, dark). Tailwind 600/700 on light, 400 on dark.
-pub const ACCENTS: [(&str, Color32, Color32); 17] = [
-    ("default", rgb(0x33, 0x3b, 0x4b), rgb(0xaa, 0xb3, 0xc6)),
+/// Colors from clock-pwa-web: (name, light, dark). Tailwind 600/700 on light, 400 on dark.
+const TINTS: [(&str, Color32, Color32); 16] = [
     ("red", rgb(0xe7, 0x00, 0x0b), rgb(0xff, 0x64, 0x67)),
     ("orange", rgb(0xca, 0x35, 0x00), rgb(0xff, 0x89, 0x04)),
     ("amber", rgb(0xbb, 0x4d, 0x00), rgb(0xff, 0xb9, 0x00)),
@@ -67,43 +64,32 @@ pub const ACCENTS: [(&str, Color32, Color32); 17] = [
     ("rose", rgb(0xec, 0x00, 0x3f), rgb(0xff, 0x63, 0x7e)),
 ];
 
-static ACCENT: AtomicUsize = AtomicUsize::new(0);
-
-pub fn accent_index(name: &str) -> usize {
-    ACCENTS.iter().position(|a| a.0 == name).unwrap_or(0)
-}
-
-pub fn accent() -> usize {
-    ACCENT.load(Ordering::Relaxed)
-}
-
-pub fn set_accent(index: usize) {
-    ACCENT.store(index.min(ACCENTS.len() - 1), Ordering::Relaxed);
-}
-
-pub fn accent_color(index: usize, theme: Theme) -> Color32 {
-    let (_, light, dark) = ACCENTS[index.min(ACCENTS.len() - 1)];
-    if theme == Theme::Dark { dark } else { light }
+fn tint(name: &str, dark: bool) -> Color32 {
+    let (_, light_color, dark_color) = TINTS.iter().find(|t| t.0 == name).unwrap_or(&TINTS[0]);
+    if dark { *dark_color } else { *light_color }
 }
 
 pub fn palette(theme: Theme) -> Palette {
-    let base = match theme {
+    match theme {
         Theme::Dark => DARK,
         Theme::Light => LIGHT,
-    };
-    Palette {
-        brand: accent_color(accent(), theme),
-        ..base
     }
 }
-
-pub const THEMES: [&str; 3] = ["", "light", "dark"];
 
 pub fn preference(choice: &str) -> ThemePreference {
     match choice {
         "light" => ThemePreference::Light,
         "dark" => ThemePreference::Dark,
         _ => ThemePreference::System,
+    }
+}
+
+/// Name of a choice in the settings, the other way around of `preference`.
+pub fn name(choice: ThemePreference) -> &'static str {
+    match choice {
+        ThemePreference::Light => "light",
+        ThemePreference::Dark => "dark",
+        ThemePreference::System => "",
     }
 }
 
@@ -153,8 +139,7 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_theme(ThemePreference::System);
 }
 
-/// Per-theme style from the current palette; call again after the accent changes.
-pub fn apply_style(ctx: &egui::Context) {
+fn apply_style(ctx: &egui::Context) {
     for theme in [Theme::Dark, Theme::Light] {
         let p = palette(theme);
         ctx.style_mut_of(theme, |style| {
@@ -193,25 +178,21 @@ mod tests {
 
     #[test]
     fn palettes_follow_theme() {
-        set_accent(0);
         assert_eq!(palette(Theme::Dark), DARK);
         assert_eq!(palette(Theme::Light), LIGHT);
         assert_ne!(DARK.fg, LIGHT.fg);
     }
 
     #[test]
-    fn accents_lookup() {
-        assert_eq!(accent_index("teal"), 8);
-        assert_eq!(accent_index("nope"), 0);
-        assert_eq!(accent_color(8, Theme::Dark), rgb(0x00, 0xd5, 0xbe));
-        assert_eq!(DARK.tint("teal"), accent_color(8, Theme::Dark));
-        assert_eq!(accent_color(99, Theme::Light), ACCENTS[16].1);
+    fn tints_follow_theme() {
+        assert_eq!(DARK.tint("teal"), rgb(0x00, 0xd5, 0xbe));
+        assert_eq!(LIGHT.tint("teal"), rgb(0x00, 0x96, 0x89));
     }
 
     #[test]
     fn theme_choice_maps_to_preference() {
-        assert_eq!(preference("dark"), ThemePreference::Dark);
-        assert_eq!(preference("light"), ThemePreference::Light);
-        assert_eq!(preference(""), ThemePreference::System);
+        for key in ["dark", "light", ""] {
+            assert_eq!(name(preference(key)), key);
+        }
     }
 }

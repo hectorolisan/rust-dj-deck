@@ -1,6 +1,5 @@
 //! Panel of one deck.
 
-use crate::i18n::t;
 use crate::theme::{self, Palette};
 use crate::wave::{self, CUE_COLORS};
 use crate::widgets::{self, Pad};
@@ -10,7 +9,7 @@ use eframe::egui::{
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Column, Key, tap_bpm};
 use rust_dj_core::controller::{PAD_STEMS, Panel, next_target};
-use rust_dj_core::deck::{Curve, Grid, HOT_CUES, MAX_MOTOR, Motor, STEMS};
+use rust_dj_core::deck::{Curve, Grid, HOT_CUES, Motor, STEMS};
 use rust_dj_core::engine::{DeckCommand as C, DeckState, Remote};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
@@ -31,12 +30,7 @@ pub const HEIGHT: f32 = 40.0 + 34.0 + 2.0 * GAP + ROWS;
 pub const STEM_COLORS: [&str; STEMS] = ["orange", "violet", "emerald", "pink"];
 
 pub fn stem_name(stem: usize) -> &'static str {
-    [
-        t("Batería", "Drums"),
-        t("Bajo", "Bass"),
-        t("Melodía", "Melody"),
-        t("Voz", "Vocals"),
-    ][stem]
+    ["Drums", "Bass", "Melody", "Vocals"][stem]
 }
 
 pub fn deck_color(p: &Palette, deck: usize) -> Color32 {
@@ -185,11 +179,11 @@ impl DeckView {
                     }
                 }
             });
-            if ui.button(t("El beat está aquí", "The beat is here")).clicked() {
+            if ui.button("The beat is here").clicked() {
                 new = Some(Grid { first: at, ..g });
             }
         }
-        if ui.button(t("Tap: pulsa al ritmo", "Tap along")).clicked() {
+        if ui.button("Tap along").clicked() {
             // Two seconds without a tap start again.
             if self
                 .tapped
@@ -230,10 +224,9 @@ impl DeckView {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         // Rows are as high as what they hold.
         ui.spacing_mut().interact_size.y = 0.0;
-        let bpm = self.header(ui, p, state, deck).on_hover_text(t(
-            "Clic: corregir el BPM y el beat",
-            "Click: correct the BPM and the beat",
-        ));
+        let bpm = self
+            .header(ui, p, state, deck)
+            .on_hover_text("Click: correct the BPM and the beat");
         Popup::menu(&bpm)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| changed = self.grid_menu(ui, remote, deck, library));
@@ -264,7 +257,7 @@ impl DeckView {
         let row = Layout::left_to_right(Align::Center);
         let (title, artist) = match &self.loaded {
             Some(l) => (l.title.as_str(), l.artist.as_str()),
-            None => (t("Deck vacío", "Empty deck"), t("Carga una pista", "Load a track")),
+            None => ("Empty deck", "Load a track"),
         };
         widgets::at(ui, text, row, |ui| {
             ui.add(egui::Label::new(RichText::new(title).size(15.0).strong()).truncate());
@@ -386,10 +379,9 @@ fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)
             let pad = Pad::new(&text, p.tint(color), set)
                 .soft()
                 .enabled(state.track().is_some());
-            let pad = pad.show(ui, size).on_hover_text(t(
-                "Clic: guardar o saltar. Clic derecho: borrar",
-                "Click: set or jump. Right click: clear",
-            ));
+            let pad = pad
+                .show(ui, size)
+                .on_hover_text("Click: set or jump. Right click: clear");
             held(ui, &pad, |down| send(C::HotCue(i, down)));
             if pad.secondary_clicked() {
                 send(C::ClearCue(i));
@@ -405,28 +397,14 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &
     let progress = track.filter(|_| !ready).and_then(|id| jobs.separating(id));
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     let (help, done) = match progress {
-        _ if ready => (
-            t(
-                "Clic: silenciar. Clic derecho: solo esta",
-                "Click: mute. Right click: solo",
-            )
-            .into(),
-            0.0,
-        ),
+        _ if ready => ("Click: mute. Right click: solo".into(), 0.0),
         None => (
-            t(
-                "Clic: separar voz, melodía, bajo y batería. La primera vez descarga el modelo (166 MB)",
-                "Click: split vocals, melody, bass and drums. The first time it downloads the model (166 MB)",
-            )
-            .into(),
+            "Click: split vocals, melody, bass and drums. The first time it downloads the model (166 MB)".into(),
             0.0,
         ),
-        Some(Progress::Waiting) => (t("Stems en cola", "Stems queued").into(), 0.0),
-        Some(Progress::Downloading(v)) => (
-            format!("{} {}", t("Descargando modelo", "Downloading model"), percent(v)),
-            v,
-        ),
-        Some(Progress::Separating(v)) => (format!("{} {}", t("Separando stems", "Splitting stems"), percent(v)), v),
+        Some(Progress::Waiting) => ("Stems queued".into(), 0.0),
+        Some(Progress::Downloading(v)) => (format!("{} {}", "Downloading model", percent(v)), v),
+        Some(Progress::Separating(v)) => (format!("{} {}", "Splitting stems", percent(v)), v),
     };
     ui.horizontal(|ui| {
         let size = cell(ui, STEMS, ROW);
@@ -459,47 +437,12 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C))
             }
         }
         let target = state.fx_target();
-        let text = target.map_or(t("FX: todo", "FX: all"), stem_name);
+        let text = target.map_or("FX: all", stem_name);
         let pad = Pad::new(text, p.tint("indigo"), target.is_some()).show(ui, size);
-        if pad
-            .on_hover_text(t("Stem que pasa por los efectos", "Stem sent to the effects"))
-            .clicked()
-        {
+        if pad.on_hover_text("Stem sent to the effects").clicked() {
             send(C::FxTarget(next_target(target)));
         }
     });
-}
-
-/// Vinyl brake and spin-up of a deck, for the settings.
-pub fn motor(ui: &mut egui::Ui, remote: &Remote, deck: usize) {
-    let state = &remote.state.decks[deck];
-    let old = state.motor();
-    let mut new = old;
-    let slider = |ui: &mut egui::Ui, label: &str, seconds: &mut f32| {
-        let mut ms = *seconds * 1000.0;
-        let max = MAX_MOTOR * 1000.0;
-        ui.add(
-            egui::Slider::new(&mut ms, 0.0..=max)
-                .step_by(50.0)
-                .suffix(" ms")
-                .text(label),
-        );
-        *seconds = ms / 1000.0;
-    };
-    slider(ui, t("Frenado al parar", "Brake on stop"), &mut new.brake);
-    slider(ui, t("Arranque al reproducir", "Spin-up on play"), &mut new.spin_up);
-    ui.horizontal(|ui| {
-        for (curve, name) in [
-            (Curve::Linear, t("Lineal", "Linear")),
-            (Curve::Exponential, t("Exponencial", "Exponential")),
-            (Curve::Turntable, t("Plato", "Turntable")),
-        ] {
-            ui.selectable_value(&mut new.curve, curve, name);
-        }
-    });
-    if new != old {
-        remote.deck(deck, C::Motor(new));
-    }
 }
 
 fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send: &impl Fn(C)) {

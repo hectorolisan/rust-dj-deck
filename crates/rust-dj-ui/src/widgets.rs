@@ -160,6 +160,46 @@ pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, 
     (turned != 0.0).then(|| (value + turned).clamp(0.0, 1.0))
 }
 
+/// One choice out of a few, in a row of equal cells `width` wide.
+pub fn segments<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: &str,
+    options: &[(T, &str)],
+    value: &mut T,
+    width: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    ui.painter().rect_filled(rect, 7, p.fg.gamma_multiply(0.07));
+    let cell = vec2(width / options.len() as f32, rect.height());
+    for (i, (option, text)) in options.iter().enumerate() {
+        let place = Rect::from_min_size(rect.min + vec2(cell.x * i as f32, 0.0), cell);
+        let response = ui.interact(place, ui.scope_id().with((name, i)), Sense::click());
+        let on = *value == *option;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *text));
+        let painter = ui.painter();
+        let (fill, ink) = match (on, response.hovered()) {
+            (true, _) => (p.fg, p.bg),
+            (false, true) => (p.fg.gamma_multiply(0.1), p.fg),
+            (false, false) => (Color32::TRANSPARENT, p.muted),
+        };
+        painter.rect_filled(place.shrink(2.0), 5, fill);
+        if response.has_focus() {
+            painter.rect_stroke(place, 7, Stroke::new(2.0, p.fg), egui::StrokeKind::Inside);
+        }
+        painter.text(
+            place.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(11.0),
+            ink,
+        );
+        if response.clicked() {
+            *value = *option;
+        }
+    }
+}
+
 /// Headphones, as printed on the board. The fonts do not have them.
 pub fn headphones(ui: &egui::Ui, center: Pos2, color: Color32) {
     let painter = ui.painter();

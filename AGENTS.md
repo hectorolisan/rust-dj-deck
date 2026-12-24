@@ -5,8 +5,8 @@ This file provides guidance to coding agents when working with code in this repo
 ## Project
 
 **Rust DJ Deck** is DJ software for Windows, macOS and Linux written in Rust: two decks, mixer, effects, sampler, stems and
-library, built around the Hercules DJControl Inpulse 200 MK2. Visible text is in Spanish or English (`t(es, en)`);
-code, docs and commits in English. MIT license: Mixxx is GPL, so take protocol facts from it but never code.
+library, built around the Hercules DJControl Inpulse 200 MK2. Visible text, code,
+docs and commits in English. MIT license: Mixxx is GPL, so take protocol facts from it but never code.
 
 ## Commands
 

@@ -1,4 +1,3 @@
-use crate::i18n::t;
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Rect, Sense, vec2};
 
@@ -59,12 +58,12 @@ pub fn show(ui: &mut egui::Ui, p: &Palette) {
         ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
         let start = ui.cursor().min.x;
         heart(ui);
-        ui.label(text(t("Desarrollado por", "Developed by")));
+        ui.label(text("Developed by"));
         if ui.link(text("hectorolisan").underline()).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(SITE));
         }
         ui.label(text("·"));
-        if ui.button(text(t("</> Código", "</> Code"))).clicked() {
+        if ui.button(text("</> Code")).clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(REPO));
         }
         let used = ui.min_rect().right() - start;

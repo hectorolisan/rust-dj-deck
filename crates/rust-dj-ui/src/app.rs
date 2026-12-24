@@ -1,11 +1,10 @@
 use crate::deck_view::{self, DeckView};
-use crate::i18n::t;
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
 use crate::widgets::card;
 use crate::{credit, settings, theme, wave};
-use eframe::egui::{self, Key, RichText, vec2};
+use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::decode;
 use rust_dj_core::engine::{Command, DECKS, DeckCommand, Remote, SAMPLES};
@@ -23,7 +22,7 @@ const TOAST: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(2);
 
 pub struct App {
-    look: settings::Look,
+    settings_open: bool,
     output: Output,
     /// Chosen output, empty for the one of the system.
     device: String,
@@ -66,8 +65,7 @@ impl App {
         theme::install(&cc.egui_ctx);
         let data = data_dir();
         let library = Arc::new(Library::open(&data.join("library.db"))?);
-        let look = settings::Look::load(&library);
-        look.apply(&cc.egui_ctx);
+        cc.egui_ctx.set_theme(theme::preference(&library.setting("theme")));
         let device = library.setting("output");
         let output = Output::open(&device);
         let remote = output.remote.clone();
@@ -87,7 +85,7 @@ impl App {
         let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
         let jobs = Jobs::new(library.clone(), remote.clone(), &data);
         let mut app = Self {
-            look,
+            settings_open: false,
             output,
             device,
             devices: vec![],
@@ -152,10 +150,7 @@ impl App {
 
     fn load(&mut self, deck: usize, id: i64) {
         if self.remote.state.decks[deck].playing.get() {
-            let text = t(
-                "El deck está sonando: páralo antes de cargar otra pista",
-                "The deck is playing: stop it before loading another track",
-            );
+            let text = "The deck is playing: stop it before loading another track";
             self.toast = Some((text.into(), Instant::now()));
             return;
         }
@@ -255,14 +250,14 @@ impl App {
             let (text, color) = if self.controller.connected() {
                 ("● Inpulse 200 MK2", p.tint("green"))
             } else {
-                (t("○ Sin mesa", "○ No controller"), p.muted)
+                ("○ No controller", p.muted)
             };
             ui.label(RichText::new(text).small().color(color));
             let (text, color) = if self.output.lost() {
-                (t("Sin salida de audio", "No audio output").to_owned(), p.tint("red"))
+                ("No audio output".to_owned(), p.tint("red"))
             } else {
                 let phones = if self.output.phones {
-                    t(" · auriculares en 3-4", " · headphones on 3-4")
+                    " · headphones on 3-4"
                 } else {
                     ""
                 };
@@ -270,24 +265,32 @@ impl App {
             };
             ui.label(RichText::new(text).small().color(color));
             if self.jobs.busy() {
-                ui.label(RichText::new(t("Analizando...", "Analyzing...")).small().color(p.brand));
+                ui.label(RichText::new("Analyzing...").small().color(p.brand));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let menu = ui.menu_button(t("Ajustes", "Settings"), |ui| self.settings(ui, p));
-                if menu.response.clicked() {
+                let button = ui.button("Settings");
+                if button.clicked() {
                     self.devices = output::devices();
+                    self.settings_open = !self.settings_open;
                 }
-                ui.toggle_value(&mut self.expanded, t("Librería", "Library"));
+                // Not in the memory of egui, which has room for a single popup: the selector inside needs it.
+                let mut open = self.settings_open;
+                let margin = egui::Margin { bottom: 4, ..14.into() };
+                let frame = egui::Frame::popup(ui.style()).inner_margin(margin).corner_radius(12);
+                Popup::menu(&button)
+                    .open_bool(&mut open)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .frame(frame.stroke(egui::Stroke::new(1.0, p.border)))
+                    .gap(8.0)
+                    .show(|ui| {
+                        ui.set_width(settings::WIDTH);
+                        self.settings(ui, p);
+                    });
+                self.settings_open = open;
+                ui.toggle_value(&mut self.expanded, "Library");
                 let mut assist = self.panel.assist();
-                let help = t(
-                    "Solo pistas que combinan en tono y tempo",
-                    "Only tracks that match in key and tempo",
-                );
-                if ui
-                    .toggle_value(&mut assist, t("Asistente", "Assistant"))
-                    .on_hover_text(help)
-                    .changed()
-                {
+                let help = "Only tracks that match in key and tempo";
+                if ui.toggle_value(&mut assist, "Assistant").on_hover_text(help).changed() {
                     self.panel.set_assist(assist);
                 }
                 if let Some((text, at)) = &self.toast
@@ -300,39 +303,45 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let saved = settings::show(ui, p, &mut self.look, &self.library);
-        self.check(saved);
-        for d in 0..DECKS {
-            ui.label(format!("{} {}", t("Freno de vinilo, deck", "Vinyl brake, deck"), d + 1));
-            ui.push_id(("motor", d), |ui| deck_view::motor(ui, &self.remote, d));
-        }
-        ui.label(t("Recorrido del tempo", "Tempo range"));
-        ui.horizontal(|ui| {
-            for range in TEMPO_RANGES {
-                let on = (self.panel.tempo_range() * 100.0).round() as u32 == range;
-                if ui.selectable_label(on, format!("±{range}%")).clicked() {
-                    self.panel.set_tempo_range(range);
-                    let saved = self.library.set_setting("tempo_range", &range.to_string());
-                    self.check(saved);
-                }
+        settings::section(ui, p, "Audio output", "Where the mix plays", |ui| {
+            if let Some(name) = settings::output(ui, p, &self.device, &self.devices) {
+                self.device = name;
+                let switched = self.output.switch(&self.device);
+                self.check(switched);
+                let saved = self.library.set_setting("output", &self.device);
+                self.check(saved);
             }
         });
-        ui.label(t("Salida de audio", "Audio output"));
-        let system = t("La del sistema", "System default");
-        let mut chosen = None;
-        for name in std::iter::once("").chain(self.devices.iter().map(String::as_str)) {
-            let label = if name.is_empty() { system } else { name };
-            if ui.selectable_label(self.device == name, label).clicked() {
-                chosen = Some(name.to_owned());
+        settings::section(ui, p, "Tempo", "How far the faders reach", |ui| {
+            let old = (self.panel.tempo_range() * 100.0).round() as u32;
+            let mut range = old;
+            let texts = TEMPO_RANGES.map(|r| (r, format!("±{r}%")));
+            let options = texts.each_ref().map(|(r, text)| (*r, text.as_str()));
+            settings::choice(ui, p, "Range", &options, &mut range);
+            if range != old {
+                self.panel.set_tempo_range(range);
+                let saved = self.library.set_setting("tempo_range", &range.to_string());
+                self.check(saved);
             }
-        }
-        if let Some(name) = chosen {
-            self.device = name;
-            let switched = self.output.switch(&self.device);
-            self.check(switched);
-            let saved = self.library.set_setting("output", &self.device);
-            self.check(saved);
-        }
+        });
+        settings::section(ui, p, "Vinyl brake", "Stop and start like a turntable", |ui| {
+            settings::motor(ui, p, &self.remote);
+        });
+        settings::section(ui, p, "Appearance", "", |ui| {
+            let old = ui.ctx().options(|o| o.theme_preference);
+            let mut theme = old;
+            let options = [
+                (ThemePreference::System, "System"),
+                (ThemePreference::Light, "Light"),
+                (ThemePreference::Dark, "Dark"),
+            ];
+            settings::choice(ui, p, "Theme", &options, &mut theme);
+            if theme != old {
+                ui.ctx().set_theme(theme);
+                let saved = self.library.set_setting("theme", theme::name(theme));
+                self.check(saved);
+            }
+        });
     }
 
     fn cockpit(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -437,6 +446,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Other programs can make the window smaller than its minimum, and nothing fits then.
+        if ui.available_width() < 900.0 || ui.available_height() < 620.0 {
+            return;
+        }
         let p = theme::palette(ui.ctx().theme());
         egui::Panel::top("header").show(ui, |ui| self.header(ui, &p));
         egui::Panel::bottom("credit").show(ui, |ui| credit::show(ui, &p));
