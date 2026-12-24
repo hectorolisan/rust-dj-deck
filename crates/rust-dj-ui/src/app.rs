@@ -3,7 +3,7 @@ use crate::library_view::{Action, LibraryView, Playing};
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
 use crate::widgets::{self, card};
-use crate::{credit, settings, theme, wave};
+use crate::{credit, files, settings, theme, wave};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::decode;
@@ -402,16 +402,23 @@ impl App {
         let library = self.library.clone();
         let playing = self.playing();
         let action = self.browser.show(ui, p, &library, playing);
-        let files = rfd::FileDialog::new;
+        let dialog = rfd::FileDialog::new;
         match self.check(action).flatten() {
             Some(Action::Load(deck, id)) => self.load(deck, id),
+            Some(Action::Show(path)) => {
+                self.check(files::show(&path));
+            }
             Some(Action::Remove(id)) => {
                 let removed = self.jobs.remove(id);
                 self.check(removed);
             }
-            Some(Action::AddFolder) => self.jobs.add(files().pick_folders().unwrap_or_default()),
+            Some(Action::Delete(id, path)) => {
+                let removed = files::trash(&path).and_then(|()| self.jobs.remove(id));
+                self.check(removed);
+            }
+            Some(Action::AddFolder) => self.jobs.add(dialog().pick_folders().unwrap_or_default()),
             Some(Action::AddFiles) => {
-                let files = files().add_filter("audio", &decode::EXTENSIONS);
+                let files = dialog().add_filter("audio", &decode::EXTENSIONS);
                 self.jobs.add(files.pick_files().unwrap_or_default());
             }
             None => {}

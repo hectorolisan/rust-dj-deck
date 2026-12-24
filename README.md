@@ -36,7 +36,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
 | Sampler | 8 one-shot pads |
-| Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green |
+| Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
 | Assistant | Shows only the tracks that match the one playing in key and tempo |
 
 Each track is analyzed once. Stems are made when you press any of their pads: the first time it downloads the model (166 MB,

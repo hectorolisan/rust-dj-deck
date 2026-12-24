@@ -1,12 +1,13 @@
 //! Playlists and tracks.
 
 use crate::theme::Palette;
-use crate::widgets;
+use crate::{files, widgets};
 use eframe::egui::{self, Align, Align2, FontId, Key as Press, Rect, RichText, Sense, pos2, vec2};
 use rust_dj_core::analysis::Key;
 use rust_dj_core::controller::Event;
 use rust_dj_core::deck::Grid;
 use rust_dj_core::library::{Library, Playlist, Row};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sort {
@@ -27,7 +28,10 @@ pub struct Playing {
 
 pub enum Action {
     Load(usize, i64),
+    Show(PathBuf),
     Remove(i64),
+    /// Out of the library and to the trash.
+    Delete(i64, PathBuf),
     AddFiles,
     AddFolder,
 }
@@ -399,9 +403,16 @@ impl LibraryView {
                         result = library.remove_from_playlist(list, row.id);
                         changed = true;
                     }
+                    if ui.button(files::SHOW).clicked() {
+                        action = Some(Action::Show(row.path.clone()));
+                    }
                     let forget = "Remove from library (keeps the file)";
                     if ui.button(forget).clicked() {
                         action = Some(Action::Remove(row.id));
+                    }
+                    let delete = RichText::new("Delete file (moves it to the trash)").color(p.tint("red"));
+                    if ui.button(delete).clicked() {
+                        action = Some(Action::Delete(row.id, row.path.clone()));
                     }
                 });
             }
