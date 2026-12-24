@@ -1,15 +1,19 @@
 //! What the file manager of the system does with a track.
 
+use crate::i18n::t;
 use std::path::Path;
 use std::process::Command;
 
-pub const SHOW: &str = if cfg!(windows) {
-    "Show in Explorer"
-} else if cfg!(target_os = "macos") {
-    "Show in Finder"
-} else {
-    "Show in folder"
-};
+/// Name of the option that shows a file.
+pub fn show_name() -> &'static str {
+    if cfg!(windows) {
+        t("Show in Explorer", "Mostrar en el Explorador")
+    } else if cfg!(target_os = "macos") {
+        t("Show in Finder", "Mostrar en Finder")
+    } else {
+        t("Show in folder", "Mostrar en la carpeta")
+    }
+}
 
 #[cfg(windows)]
 fn command(path: &Path) -> Command {

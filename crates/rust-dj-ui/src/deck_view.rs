@@ -1,5 +1,6 @@
 //! Panel of one deck.
 
+use crate::i18n::t;
 use crate::theme::{self, Palette};
 use crate::wave::{self, CUE_COLORS};
 use crate::widgets::{self, Pad};
@@ -30,7 +31,12 @@ pub const HEIGHT: f32 = 40.0 + 34.0 + 2.0 * GAP + ROWS;
 pub const STEM_COLORS: [&str; STEMS] = ["orange", "violet", "emerald", "pink"];
 
 pub fn stem_name(stem: usize) -> &'static str {
-    ["Drums", "Bass", "Melody", "Vocals"][stem]
+    [
+        t("Drums", "Batería"),
+        t("Bass", "Bajo"),
+        t("Melody", "Melodía"),
+        t("Vocals", "Voz"),
+    ][stem]
 }
 
 pub fn deck_color(p: &Palette, deck: usize) -> Color32 {
@@ -179,11 +185,11 @@ impl DeckView {
                     }
                 }
             });
-            if ui.button("The beat is here").clicked() {
+            if ui.button(t("The beat is here", "El beat está aquí")).clicked() {
                 new = Some(Grid { first: at, ..g });
             }
         }
-        if ui.button("Tap along").clicked() {
+        if ui.button(t("Tap along", "Marcar el ritmo")).clicked() {
             // Two seconds without a tap start again.
             if self
                 .tapped
@@ -224,9 +230,10 @@ impl DeckView {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         // Rows are as high as what they hold.
         ui.spacing_mut().interact_size.y = 0.0;
-        let bpm = self
-            .header(ui, p, state, deck)
-            .on_hover_text("Click: correct the BPM and the beat");
+        let bpm = self.header(ui, p, state, deck).on_hover_text(t(
+            "Click: correct the BPM and the beat",
+            "Clic: corregir el BPM y el beat",
+        ));
         Popup::menu(&bpm)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| changed = self.grid_menu(ui, remote, deck, library));
@@ -257,7 +264,7 @@ impl DeckView {
         let row = Layout::left_to_right(Align::Center);
         let (title, artist) = match &self.loaded {
             Some(l) => (l.title.as_str(), l.artist.as_str()),
-            None => ("Empty deck", "Load a track"),
+            None => (t("Empty deck", "Deck vacío"), t("Load a track", "Cargar una canción")),
         };
         widgets::at(ui, text, row, |ui| {
             ui.add(egui::Label::new(RichText::new(title).size(15.0).strong()).truncate());
@@ -379,9 +386,10 @@ fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)
             let pad = Pad::new(&text, p.tint(color), set)
                 .soft()
                 .enabled(state.track().is_some());
-            let pad = pad
-                .show(ui, size)
-                .on_hover_text("Click: set or jump. Right click: clear");
+            let pad = pad.show(ui, size).on_hover_text(t(
+                "Click: set or jump. Right click: clear",
+                "Clic: poner o saltar. Clic derecho: borrar",
+            ));
             held(ui, &pad, |down| send(C::HotCue(i, down)));
             if pad.secondary_clicked() {
                 send(C::ClearCue(i));
@@ -397,14 +405,27 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &
     let progress = track.filter(|_| !ready).and_then(|id| jobs.separating(id));
     let percent = |v: f32| format!("{:.0} %", v * 100.0);
     let (help, done) = match progress {
-        _ if ready => ("Click: mute. Right click: solo".into(), 0.0),
-        None => (
-            "Click: split vocals, melody, bass and drums. The first time it downloads the model (166 MB)".into(),
+        _ if ready => (
+            t("Click: mute. Right click: solo", "Clic: silenciar. Clic derecho: solo").into(),
             0.0,
         ),
-        Some(Progress::Waiting) => ("Stems queued".into(), 0.0),
-        Some(Progress::Downloading(v)) => (format!("{} {}", "Downloading model", percent(v)), v),
-        Some(Progress::Separating(v)) => (format!("{} {}", "Splitting stems", percent(v)), v),
+        None => (
+            t(
+                "Click: split vocals, melody, bass and drums. The first time it downloads the model (166 MB)",
+                "Clic: separar voz, melodía, bajo y batería. La primera vez descarga el modelo (166 MB)",
+            )
+            .into(),
+            0.0,
+        ),
+        Some(Progress::Waiting) => (t("Stems queued", "Stems en cola").into(), 0.0),
+        Some(Progress::Downloading(v)) => (
+            format!("{} {}", t("Downloading model", "Descargando el modelo"), percent(v)),
+            v,
+        ),
+        Some(Progress::Separating(v)) => (
+            format!("{} {}", t("Splitting stems", "Separando los stems"), percent(v)),
+            v,
+        ),
     };
     ui.horizontal(|ui| {
         let size = cell(ui, STEMS, ROW);
@@ -437,9 +458,12 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C))
             }
         }
         let target = state.fx_target();
-        let text = target.map_or("FX: all", stem_name);
+        let text = target.map_or(t("FX: all", "FX: todo"), stem_name);
         let pad = Pad::new(text, p.tint("indigo"), target.is_some()).show(ui, size);
-        if pad.on_hover_text("Stem sent to the effects").clicked() {
+        if pad
+            .on_hover_text(t("Stem sent to the effects", "Stem que pasa por los efectos"))
+            .clicked()
+        {
             send(C::FxTarget(next_target(target)));
         }
     });

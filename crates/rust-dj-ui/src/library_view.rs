@@ -1,5 +1,6 @@
 //! Playlists and tracks.
 
+use crate::i18n::t;
 use crate::theme::Palette;
 use crate::{files, widgets};
 use eframe::egui::{self, Align, Align2, FontId, Key as Press, Rect, RichText, Sense, pos2, vec2};
@@ -228,7 +229,7 @@ impl LibraryView {
             .max_height((ui.available_height() - 66.0).max(40.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let all = RichText::new(format!("{} ({})", "All", self.rows.len()));
+                let all = RichText::new(format!("{} ({})", t("All", "Todas"), self.rows.len()));
                 if ui.selectable_label(self.playlist.is_none(), all).clicked() {
                     open = Some(None);
                 }
@@ -238,7 +239,7 @@ impl LibraryView {
                         open = Some(Some(list.id));
                     }
                     label.context_menu(|ui| {
-                        if ui.button("Delete playlist").clicked() {
+                        if ui.button(t("Delete playlist", "Eliminar playlist")).clicked() {
                             delete = Some(list.id);
                         }
                     });
@@ -251,7 +252,7 @@ impl LibraryView {
             library.delete_playlist(id)?;
             self.open(self.playlist.filter(|p| *p != id));
         }
-        let hint = "New playlist";
+        let hint = t("New playlist", "Nueva playlist");
         let field = widgets::field(ui, p, &mut self.new_playlist, hint, ui.available_width() - 16.0);
         if field.lost_focus() && ui.input(|i| i.key_pressed(Press::Enter)) {
             let name = self.new_playlist.trim();
@@ -262,10 +263,10 @@ impl LibraryView {
             }
         }
         ui.horizontal(|ui| {
-            if ui.button("+ Folder").clicked() {
+            if ui.button(t("+ Folder", "+ Carpeta")).clicked() {
                 action = Some(Action::AddFolder);
             }
-            if ui.button("+ Files").clicked() {
+            if ui.button(t("+ Files", "+ Archivos")).clicked() {
                 action = Some(Action::AddFiles);
             }
         });
@@ -311,11 +312,11 @@ impl LibraryView {
         let mut action = None;
         let free = ui.available_width() - 210.0;
         let columns = [
-            (Sort::Title, "Title", free * 0.58),
-            (Sort::Artist, "Artist", free * 0.42),
+            (Sort::Title, t("Title", "Título"), free * 0.58),
+            (Sort::Artist, t("Artist", "Artista"), free * 0.42),
             (Sort::Bpm, "BPM", 70.0),
-            (Sort::Key, "Key", 70.0),
-            (Sort::Time, "Time", 60.0),
+            (Sort::Key, t("Key", "Tono"), 70.0),
+            (Sort::Time, t("Time", "Tiempo"), 60.0),
         ];
         self.header(ui, p, &columns);
         // Stripes touch each other.
@@ -382,13 +383,13 @@ impl LibraryView {
                 }
                 r.context_menu(|ui| {
                     for (deck, name) in ["A", "B"].iter().enumerate() {
-                        if ui.button(format!("{} {name}", "Load on")).clicked() {
+                        if ui.button(format!("{} {name}", t("Load on", "Cargar en"))).clicked() {
                             action = Some(Action::Load(deck, row.id));
                         }
                     }
-                    ui.menu_button("Add to", |ui| {
+                    ui.menu_button(t("Add to", "Añadir a"), |ui| {
                         if self.playlists.is_empty() {
-                            ui.label("No playlists");
+                            ui.label(t("No playlists", "No hay playlists"));
                         }
                         for list in &self.playlists {
                             if ui.button(&list.name).clicked() {
@@ -398,19 +399,26 @@ impl LibraryView {
                         }
                     });
                     if let Some(list) = self.playlist
-                        && ui.button("Remove from playlist").clicked()
+                        && ui.button(t("Remove from playlist", "Quitar de la playlist")).clicked()
                     {
                         result = library.remove_from_playlist(list, row.id);
                         changed = true;
                     }
-                    if ui.button(files::SHOW).clicked() {
+                    if ui.button(files::show_name()).clicked() {
                         action = Some(Action::Show(row.path.clone()));
                     }
-                    let forget = "Remove from library (keeps the file)";
+                    let forget = t(
+                        "Remove from library (keeps the file)",
+                        "Quitar de la librería (conserva el archivo)",
+                    );
                     if ui.button(forget).clicked() {
                         action = Some(Action::Remove(row.id));
                     }
-                    let delete = RichText::new("Delete file (moves it to the trash)").color(p.tint("red"));
+                    let delete = RichText::new(t(
+                        "Delete file (moves it to the trash)",
+                        "Eliminar archivo (va a la papelera)",
+                    ))
+                    .color(p.tint("red"));
                     if ui.button(delete).clicked() {
                         action = Some(Action::Delete(row.id, row.path.clone()));
                     }
@@ -436,7 +444,7 @@ impl LibraryView {
                 self.sidebar(ui, p, library)
             });
             let tracks = ui.vertical(|ui| {
-                let hint = "Search (Ctrl+F)";
+                let hint = t("Search (Ctrl+F)", "Buscar (Ctrl+F)");
                 let search = widgets::field(ui, p, &mut self.search, hint, ui.available_width() - 16.0);
                 if search.changed() {
                     self.filter();
@@ -446,11 +454,17 @@ impl LibraryView {
                 }
                 if self.rows.is_empty() {
                     ui.add_space(20.0);
-                    ui.label("Drop your music here or add a folder");
+                    ui.label(t(
+                        "Drop your music here or add a folder",
+                        "Arrastrar música aquí o añadir una carpeta",
+                    ));
                     return Ok(None);
                 }
                 if self.shown.is_empty() && self.filtered_for.is_some() {
-                    ui.label("No track matches the key and tempo of the one playing");
+                    ui.label(t(
+                        "No track matches the key and tempo of the one playing",
+                        "Ninguna canción encaja en tono y tempo con la que suena",
+                    ));
                 }
                 self.table(ui, p, library, playing)
             });

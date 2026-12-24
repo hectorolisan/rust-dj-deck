@@ -4,6 +4,7 @@ mod app;
 mod credit;
 mod deck_view;
 mod files;
+mod i18n;
 mod library_view;
 mod mixer_view;
 mod settings;

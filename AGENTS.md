@@ -5,8 +5,8 @@ This file provides guidance to coding agents when working with code in this repo
 ## Project
 
 **Rust DJ Deck** is DJ software for Windows, macOS and Linux written in Rust: two decks, mixer, effects, sampler, stems and
-library, built around the Hercules DJControl Inpulse 200 MK2. Visible text, code,
-docs and commits in English. MIT license: Mixxx is GPL, so take protocol facts from it but never code.
+library, built around the Hercules DJControl Inpulse 200 MK2. The interface is in English
+and Spanish; code, docs and commits in English. MIT license: Mixxx is GPL, so take protocol facts from it but never code.
 
 ## Commands
 
@@ -49,7 +49,7 @@ commands through `Remote` and read the same state, so neither talks to the other
   model. `Cache` keeps 4 WAVs per track in `<data>/stems`, named by the hash of its path.
 - `library.rs`: SQLite in the data dir (`dev.hectorolisan.rust-dj-deck`), also the settings (`setting`/`set_setting`).
 - UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
-  parts, `widgets.rs` has the painted controls, `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
+  parts, `widgets.rs` has the painted controls, `i18n.rs` has `t(english, spanish)`: every visible text goes through it, except what is printed on the board. `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
 
 ## Conventions
 

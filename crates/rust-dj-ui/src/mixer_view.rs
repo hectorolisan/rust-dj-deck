@@ -1,6 +1,7 @@
 //! Mixer between the decks, and the sampler.
 
 use crate::deck_view::{GAP, HEIGHT, deck_color};
+use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{self, Pad};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2, vec2};
@@ -42,7 +43,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     let size = vec2(28.0, ROW * 2.0 - GAP);
     let place = Rect::from_min_size(cell(area, fader, 1).center_top() - vec2(size.x / 2.0, 0.0), size);
     let moved = widgets::at(ui, place, layout, |ui| {
-        widgets::fader(ui, p, "Volume", state.volume.get(), 1.0, size)
+        widgets::fader(ui, p, t("Volume", "Volumen"), state.volume.get(), 1.0, size)
     });
     if let Some(v) = moved {
         remote.deck(d, C::Volume(v));
@@ -51,12 +52,15 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     let pfl = widgets::at(ui, place, layout, |ui| {
         let (color, on) = (p.tint("amber"), state.pfl.get());
         let pad = Pad::new("", color, on).show(ui, place.size());
-        let label = "Headphones";
+        let label = t("Headphones", "Auriculares");
         pad.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
         widgets::headphones(ui, place.center(), if on { widgets::contrast(color) } else { p.fg });
         pad
     });
-    if pfl.on_hover_text("Listen on the headphones").clicked() {
+    if pfl
+        .on_hover_text(t("Listen on the headphones", "Escuchar en los auriculares"))
+        .clicked()
+    {
         remote.deck(d, C::Pfl);
     }
 }
@@ -158,17 +162,17 @@ pub fn sampler(
                 }
             }
             if name.is_empty() {
-                pad.on_hover_text("Load a sample");
+                pad.on_hover_text(t("Load a sample", "Cargar un sample"));
                 continue;
             }
             pad.context_menu(|ui| {
-                if ui.button("Stop").clicked() {
+                if ui.button(t("Stop", "Parar")).clicked() {
                     remote.send(Command::StopSample(i));
                 }
-                if ui.button("Change file").clicked() {
+                if ui.button(t("Change file", "Cambiar archivo")).clicked() {
                     action = Some(SampleAction::Pick(i));
                 }
-                if ui.button("Remove").clicked() {
+                if ui.button(t("Remove", "Quitar")).clicked() {
                     action = Some(SampleAction::Clear(i));
                 }
             });

@@ -1,5 +1,6 @@
 //! Pieces of the settings panel.
 
+use crate::i18n::t;
 use crate::theme::{self, Palette};
 use crate::widgets;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, vec2};
@@ -12,7 +13,6 @@ const CONTROL: f32 = 224.0;
 /// Names of devices are long.
 const DEVICE: f32 = 270.0;
 const ROW: f32 = 30.0;
-const OFF: &str = "Off";
 
 /// Titled card. The hint says what it is for.
 pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -33,7 +33,7 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: imp
             // Two sections may have a control with the same name.
             ui.push_id(title, add);
         });
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 }
 
 fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -55,11 +55,15 @@ pub fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, p: &Palette, name: &str, o
 /// Selector of the audio output, empty for the one of the system. Returns the new one.
 pub fn output(ui: &mut egui::Ui, p: &Palette, device: &str, devices: &[String]) -> Option<String> {
     let text = |name: &str| {
-        let name = if name.is_empty() { "System default" } else { name };
+        let name = if name.is_empty() {
+            t("System default", "La del sistema")
+        } else {
+            name
+        };
         RichText::new(name.to_owned()).size(12.0)
     };
     let mut chosen = None;
-    row(ui, "Device", |ui| {
+    row(ui, t("Device", "Dispositivo"), |ui| {
         // Menus draw their buttons without a frame.
         ui.spacing_mut().button_padding = vec2(10.0, 4.0);
         let widgets = &mut ui.visuals_mut().widgets;
@@ -109,7 +113,7 @@ fn slider(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, value: f32, ho
             egui::Align2::RIGHT_CENTER,
             text,
             theme::mono(11.0),
-            if text == OFF { p.muted } else { p.fg },
+            if value == 0.0 { p.muted } else { p.fg },
         );
         let size = vec2(CONTROL - TEXT - ui.spacing().item_spacing.x, 18.0);
         moved = widgets::fader(ui, p, name, value, home, size);
@@ -120,7 +124,7 @@ fn slider(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, value: f32, ho
 /// Seconds of the platter, in steps of 50 ms.
 fn seconds(ui: &mut egui::Ui, p: &Palette, name: &str, value: &mut f32) {
     let text = if *value == 0.0 {
-        OFF.into()
+        t("Off", "No").into()
     } else {
         format!("{value:.2} s")
     };
@@ -132,16 +136,35 @@ fn seconds(ui: &mut egui::Ui, p: &Palette, name: &str, value: &mut f32) {
 pub fn crossfader(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     let old = remote.state.crossfade();
     let mut new = old;
-    choice(ui, p, "Curve", &[(false, "Linear"), (true, "Power")], &mut new.power);
+    choice(
+        ui,
+        p,
+        t("Curve", "Curva"),
+        &[(false, t("Linear", "Lineal")), (true, t("Power", "Potencia"))],
+        &mut new.power,
+    );
     let text = match (old.speed * 100.0).round() as u32 {
-        0 => "Slow".into(),
-        100 => "Fast".into(),
+        0 => t("Slow", "Lento").into(),
+        100 => t("Fast", "Rápido").into(),
         percent => format!("{percent} %"),
     };
-    if let Some(v) = slider(ui, p, "Speed", &text, old.speed, Crossfade::default().speed) {
+    if let Some(v) = slider(
+        ui,
+        p,
+        t("Speed", "Velocidad"),
+        &text,
+        old.speed,
+        Crossfade::default().speed,
+    ) {
         new.speed = (v * 20.0).round() / 20.0;
     }
-    checks(ui, [("Reverse", &mut new.reverse), ("Disable", &mut new.off)]);
+    checks(
+        ui,
+        [
+            (t("Reverse", "Invertir"), &mut new.reverse),
+            (t("Disable", "Desactivar"), &mut new.off),
+        ],
+    );
     if new != old {
         remote.send(Command::Crossfade(new));
     }
@@ -173,14 +196,14 @@ pub fn motor(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     ui.data_mut(|d| d.insert_temp(id, deck));
     let old = remote.state.decks[deck].motor();
     let mut new = old;
-    seconds(ui, p, "Slow down on stop", &mut new.brake);
-    seconds(ui, p, "Speed up on play", &mut new.spin_up);
+    seconds(ui, p, t("Slow down on stop", "Frenada al parar"), &mut new.brake);
+    seconds(ui, p, t("Speed up on play", "Arranque al sonar"), &mut new.spin_up);
     let curves = [
-        (Curve::Linear, "Linear"),
-        (Curve::Exponential, "Exponential"),
-        (Curve::Turntable, "Turntable"),
+        (Curve::Linear, t("Linear", "Lineal")),
+        (Curve::Exponential, t("Exponential", "Exponencial")),
+        (Curve::Turntable, t("Turntable", "Plato")),
     ];
-    choice(ui, p, "Curve", &curves, &mut new.curve);
+    choice(ui, p, t("Curve", "Curva"), &curves, &mut new.curve);
     if new != old {
         remote.deck(deck, DeckCommand::Motor(new));
     }

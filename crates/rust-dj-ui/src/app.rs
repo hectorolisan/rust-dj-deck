@@ -1,4 +1,5 @@
 use crate::deck_view::{self, DeckView};
+use crate::i18n::{self, t};
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
@@ -67,6 +68,7 @@ impl App {
         let data = data_dir();
         let library = Arc::new(Library::open(&data.join("library.db"))?);
         cc.egui_ctx.set_theme(theme::preference(&library.setting("theme")));
+        i18n::set(&library.setting("language"));
         let device = library.setting("output");
         let output = Output::open(&device);
         let remote = output.remote.clone();
@@ -156,7 +158,10 @@ impl App {
 
     fn load(&mut self, deck: usize, id: i64) {
         if self.remote.state.decks[deck].playing.get() {
-            let text = "The deck is playing: stop it before loading another track";
+            let text = t(
+                "The deck is playing: stop it before loading another track",
+                "El deck está sonando: hay que pararlo antes de cargar otra canción",
+            );
             self.toast = Some((text.into(), Instant::now()));
             return;
         }
@@ -256,14 +261,14 @@ impl App {
             let (text, color) = if self.controller.connected() {
                 ("● Inpulse 200 MK2", p.tint("green"))
             } else {
-                ("○ No controller", p.muted)
+                (t("○ No controller", "○ Sin controladora"), p.muted)
             };
             ui.label(RichText::new(text).small().color(color));
             let (text, color) = if self.output.lost() {
-                ("No audio output".to_owned(), p.tint("red"))
+                (t("No audio output", "Sin salida de audio").to_owned(), p.tint("red"))
             } else {
                 let phones = if self.output.phones {
-                    " · headphones on 3-4"
+                    t(" · headphones on 3-4", " · auriculares en 3-4")
                 } else {
                     ""
                 };
@@ -271,15 +276,15 @@ impl App {
             };
             ui.label(RichText::new(text).small().color(color));
             if self.jobs.busy() {
-                ui.label(RichText::new("Analyzing...").small().color(p.brand));
+                ui.label(RichText::new(t("Analyzing...", "Analizando...")).small().color(p.brand));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 let icon = if full { Icon::Window } else { Icon::Fullscreen };
-                if widgets::menu(ui, icon, "Full screen", full).clicked() {
+                if widgets::menu(ui, icon, t("Full screen", "Pantalla completa"), full).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
-                let button = widgets::menu(ui, Icon::Settings, "Settings", self.settings_open);
+                let button = widgets::menu(ui, Icon::Settings, t("Settings", "Ajustes"), self.settings_open);
                 if button.clicked() {
                     self.devices = output::devices();
                     self.settings_open = !self.settings_open;
@@ -291,7 +296,11 @@ impl App {
                     ..14.into()
                 };
                 let frame = egui::Frame::popup(ui.style()).inner_margin(margin).corner_radius(12);
+                // Against the right edge, in line with the cards.
+                let edge = egui::pos2(ui.max_rect().right(), button.rect.bottom());
                 Popup::menu(&button)
+                    .anchor(egui::Rect::from_min_max(button.rect.min, edge))
+                    .align(egui::RectAlign::BOTTOM_END)
                     .open_bool(&mut open)
                     .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
                     .frame(frame.stroke(egui::Stroke::new(1.0, p.border)))
@@ -301,12 +310,15 @@ impl App {
                         self.settings(ui, p);
                     });
                 self.settings_open = open;
-                if widgets::menu(ui, Icon::Library, "Library", self.expanded).clicked() {
+                if widgets::menu(ui, Icon::Library, t("Library", "Librería"), self.expanded).clicked() {
                     self.expanded = !self.expanded;
                 }
                 let assist = self.panel.assist();
-                let help = "Only tracks that match in key and tempo";
-                let button = widgets::menu(ui, Icon::Assistant, "Assistant", assist);
+                let help = t(
+                    "Only tracks that match in key and tempo",
+                    "Solo canciones que encajan en tono y tempo",
+                );
+                let button = widgets::menu(ui, Icon::Assistant, t("Assistant", "Asistente"), assist);
                 if button.on_hover_text(help).clicked() {
                     self.panel.set_assist(!assist);
                 }
@@ -320,21 +332,27 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        settings::section(ui, p, "Audio output", "Where the mix plays", |ui| {
-            if let Some(name) = settings::output(ui, p, &self.device, &self.devices) {
-                self.device = name;
-                let switched = self.output.switch(&self.device);
-                self.check(switched);
-                let saved = self.library.set_setting("output", &self.device);
-                self.check(saved);
-            }
-        });
+        settings::section(
+            ui,
+            p,
+            t("Audio output", "Salida de audio"),
+            t("Where the mix plays", "Por dónde suena la mezcla"),
+            |ui| {
+                if let Some(name) = settings::output(ui, p, &self.device, &self.devices) {
+                    self.device = name;
+                    let switched = self.output.switch(&self.device);
+                    self.check(switched);
+                    let saved = self.library.set_setting("output", &self.device);
+                    self.check(saved);
+                }
+            },
+        );
         settings::section(ui, p, "Decks", "", |ui| {
             let old = (self.panel.tempo_range() * 100.0).round() as u32;
             let mut range = old;
             let texts = TEMPO_RANGES.map(|r| (r, format!("±{r}%")));
             let options = texts.each_ref().map(|(r, text)| (*r, text.as_str()));
-            settings::choice(ui, p, "Tempo range", &options, &mut range);
+            settings::choice(ui, p, t("Tempo range", "Rango del tempo"), &options, &mut range);
             if range != old {
                 self.panel.set_tempo_range(range);
                 let saved = self.library.set_setting("tempo_range", &range.to_string());
@@ -342,31 +360,60 @@ impl App {
             }
             let old = self.jobs.stems_on_load.load(Relaxed);
             let mut stems = old;
-            settings::checks(ui, [("Make the stems when a track loads", &mut stems)]);
+            settings::checks(
+                ui,
+                [(
+                    t(
+                        "Make the stems when a track loads",
+                        "Preparar los stems al cargar una canción",
+                    ),
+                    &mut stems,
+                )],
+            );
             if stems != old {
                 self.jobs.stems_on_load.store(stems, Relaxed);
                 let saved = self.library.set_setting("stems_on_load", &stems.to_string());
                 self.check(saved);
             }
         });
-        settings::section(ui, p, "Crossfader", "From one deck to the other", |ui| {
-            settings::crossfader(ui, p, &self.remote);
-        });
-        settings::section(ui, p, "Vinyl brake", "Stop and start like a turntable", |ui| {
-            settings::motor(ui, p, &self.remote);
-        });
-        settings::section(ui, p, "Appearance", "", |ui| {
+        settings::section(
+            ui,
+            p,
+            "Crossfader",
+            t("From one deck to the other", "De un deck al otro"),
+            |ui| {
+                settings::crossfader(ui, p, &self.remote);
+            },
+        );
+        settings::section(
+            ui,
+            p,
+            t("Vinyl brake", "Freno de vinilo"),
+            t("Stop and start like a turntable", "Para y arranca como un plato"),
+            |ui| {
+                settings::motor(ui, p, &self.remote);
+            },
+        );
+        settings::section(ui, p, t("Appearance", "Apariencia"), "", |ui| {
             let old = ui.ctx().options(|o| o.theme_preference);
             let mut theme = old;
             let options = [
-                (ThemePreference::System, "System"),
-                (ThemePreference::Light, "Light"),
-                (ThemePreference::Dark, "Dark"),
+                (ThemePreference::System, t("System", "Sistema")),
+                (ThemePreference::Light, t("Light", "Claro")),
+                (ThemePreference::Dark, t("Dark", "Oscuro")),
             ];
-            settings::choice(ui, p, "Theme", &options, &mut theme);
+            settings::choice(ui, p, t("Theme", "Tema"), &options, &mut theme);
             if theme != old {
                 ui.ctx().set_theme(theme);
                 let saved = self.library.set_setting("theme", theme::name(theme));
+                self.check(saved);
+            }
+            let old = i18n::language();
+            let mut language = old;
+            settings::choice(ui, p, t("Language", "Idioma"), &i18n::LANGUAGES, &mut language);
+            if language != old {
+                i18n::set(language);
+                let saved = self.library.set_setting("language", language);
                 self.check(saved);
             }
         });
