@@ -342,7 +342,7 @@ impl App {
         let (jobs, panel) = (self.jobs.clone(), self.panel.clone());
         let mut results = vec![];
         ui.horizontal_top(|ui| {
-            for d in 0..DECKS {
+            for (d, view) in self.decks.iter_mut().enumerate() {
                 if d == 1 {
                     card(ui, p, |ui| {
                         ui.vertical(|ui| {
@@ -356,7 +356,7 @@ impl App {
                 card(ui, p, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(side);
-                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel));
+                        results.push(view.show(ui, p, d, &jobs, &panel));
                     });
                 });
             }
