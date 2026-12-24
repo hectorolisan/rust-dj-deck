@@ -48,7 +48,7 @@ It needs no setup. Every control works, and the lights follow the software.
 | --- | --- | --- |
 | PLAY | Play / pause | Play again from the cue |
 | CUE | Cue (hold to listen) | Go to the start |
-| SYNC | Follow the other deck | Original tempo |
+| SYNC | Match the tempo and the beat of the other deck, until a tempo fader moves | Original tempo |
 | LOOP | 4-beat loop on / off | Vinyl mode on / off (starts on) |
 | 1/2, X2 | Halve or double the loop | Loop in, loop out |
 | Headphones | Cue the deck | Vinyl brake |

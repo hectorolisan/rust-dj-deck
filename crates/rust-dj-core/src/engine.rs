@@ -391,6 +391,8 @@ impl Engine {
         match command {
             C::Load(track) => {
                 let (track, stems) = ch.deck.load(track);
+                // The other one may be playing: it keeps its tempo.
+                self.channels[1 - d].synced = false;
                 if let Some(t) = track {
                     self.discard(Trash::Track(t));
                 }
@@ -454,8 +456,9 @@ impl Engine {
                 }
             }
             C::Tempo(tempo) => {
-                ch.synced = false;
                 ch.deck.tempo = tempo.clamp(0.25, 2.0);
+                // A fader only moves its own deck, so they no longer match.
+                self.channels.iter_mut().for_each(|ch| ch.synced = false);
             }
             C::Touch(down) => ch.deck.touch(down),
             C::Scratch(seconds) => ch.deck.scratch(seconds),
@@ -692,14 +695,36 @@ mod tests {
         let beats = |d: &DeckState| d.grid().unwrap().beats_at(d.position.get());
         let gap = beats(a) - beats(b);
         assert!((gap - gap.round()).abs() < 0.02, "{gap}");
-        // A follower keeps up when the leader changes.
-        r.deck(0, C::Tempo(1.0));
-        run(&mut e, 0.1);
-        assert!((b.tempo.get() * 90.0 - 120.0).abs() < 1e-9);
-        // Half time is closer than 1.6 times faster.
+        // Half time is closer than 1.5 times faster.
         r.deck(1, C::Load(track(3, 190.0)));
         run(&mut e, 0.1);
-        assert!((b.tempo.get() * 190.0 - 240.0).abs() < 1e-9);
+        assert!((b.tempo.get() * 190.0 - 252.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn each_tempo_moves_alone_after_a_sync() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(1, C::Load(track(2, 100.0)));
+        let [a, b] = &r.state.decks;
+        for (moved, still) in [(0, b), (1, a)] {
+            r.deck(1, C::Sync);
+            run(&mut e, 0.1);
+            assert!(b.synced.get());
+            let before = still.tempo.get();
+            r.deck(moved, C::Tempo(1.03));
+            run(&mut e, 0.1);
+            assert_eq!(r.state.decks[moved].tempo.get(), 1.03);
+            assert_eq!(still.tempo.get(), before);
+            assert!(!b.synced.get());
+        }
+        // Nor does a new track on the other deck.
+        r.deck(1, C::Sync);
+        run(&mut e, 0.1);
+        let before = b.tempo.get();
+        r.deck(0, C::Load(track(3, 90.0)));
+        run(&mut e, 0.1);
+        assert_eq!(b.tempo.get(), before);
     }
 
     #[test]

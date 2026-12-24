@@ -235,7 +235,7 @@ impl Mapper {
                 let tempo = 1.0 + (f64::from(knob) * 2.0 - 1.0) * range;
                 let deck = &state.decks[d];
                 let take = self.tempo[d].moved(tempo, range, deck.tempo.get(), at);
-                if !take || deck.synced.get() {
+                if !take {
                     return None;
                 }
                 C::Tempo(tempo)
@@ -491,14 +491,22 @@ mod tests {
     }
 
     #[test]
-    fn synced_deck_ignores_its_fader() {
+    fn synced_deck_waits_for_its_fader() {
         let mut b = Board::new();
-        b.knob(0xB1, 0x08, 16_383);
-        b.press(0x92, 0x05);
         b.knob(0xB2, 0x08, 0);
-        b.knob(0xB2, 0x08, 16_383);
+        b.knob(0xB1, 0x08, 12_000);
+        b.press(0x92, 0x05);
+        b.run(20);
+        let synced = b.deck(1).tempo.get();
+        // Far from the tempo it does nothing: it takes over when it goes through it.
+        b.run(100);
+        b.knob(0xB2, 0x08, 4_000);
         assert!(b.deck(1).synced.get() && b.lit(0x92, 0x05));
+        assert_eq!(b.deck(1).tempo.get(), synced);
+        b.knob(0xB2, 0x08, 16_383);
+        assert!(!b.deck(1).synced.get());
         assert!((b.deck(1).tempo.get() - 1.08).abs() < 1e-6);
+        assert!((b.deck(0).tempo.get() - synced).abs() < 1e-9);
     }
 
     #[test]
