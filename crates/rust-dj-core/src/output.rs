@@ -1,14 +1,11 @@
 //! Sound card. The engine survives a change of device, with its decks loaded.
 
 use crate::Result;
-use crate::engine::{Engine, Remote};
+use crate::engine::{Engine, Remote, has_phones};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream, StreamConfig};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
-
-/// Sound cards with the master on channels 1-2 and headphones on 3-4, preferred over the default one.
-const CONTROLLERS: [&str; 1] = ["DJControl Inpulse 200"];
 
 /// Frames asked to the engine at a time.
 const BLOCK: usize = 1024;
@@ -20,7 +17,8 @@ pub struct Output {
     stream: Option<Stream>,
     lost: Arc<AtomicBool>,
     pub name: String,
-    pub channels: usize,
+    /// It has its own output for the headphones.
+    pub phones: bool,
 }
 
 fn name(device: &Device) -> String {
@@ -35,20 +33,13 @@ pub fn devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The device with this name, else a known controller, else the default one.
-fn choose(names: &[String], wanted: &str) -> Option<usize> {
-    let find = |f: &dyn Fn(&str) -> bool| names.iter().position(|n| f(n));
-    find(&|n| !wanted.is_empty() && n == wanted).or_else(|| find(&|n| CONTROLLERS.iter().any(|c| n.contains(c))))
-}
-
+/// The device with this name, else the default one of the system.
 fn pick(wanted: &str) -> Result<Device> {
     let host = cpal::default_host();
-    let mut all: Vec<Device> = host.output_devices()?.collect();
-    let names: Vec<String> = all.iter().map(name).collect();
-    match choose(&names, wanted) {
-        Some(i) => Ok(all.swap_remove(i)),
-        None => host.default_output_device().ok_or_else(|| "no audio output".into()),
-    }
+    let named = host.output_devices()?.find(|d| !wanted.is_empty() && name(d) == wanted);
+    named
+        .or_else(|| host.default_output_device())
+        .ok_or_else(|| "no audio output".into())
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -103,7 +94,7 @@ impl Output {
             stream: None,
             lost: Default::default(),
             name: String::new(),
-            channels: 0,
+            phones: false,
         };
         // `lost` tells the failure.
         let _ = output.switch(wanted);
@@ -128,27 +119,13 @@ impl Output {
             other => Err(format!("unsupported sample format {other}").into()),
         }?;
         self.stream = Some(stream);
-        self.channels = usize::from(config.channels);
+        self.phones = has_phones(config.channels.into());
         self.name = name(&device);
         Ok(())
     }
 
-    /// The device was unplugged or failed: `switch` again.
+    /// The device was unplugged or failed, or the default one is now another: `switch` again.
     pub fn lost(&self) -> bool {
         self.stream.is_none() || self.lost.load(Relaxed)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prefers_the_choice_then_the_controller() {
-        let names = ["Realtek", "Speakers (DJControl Inpulse 200 Mk2)"].map(String::from);
-        assert_eq!(choose(&names, ""), Some(1));
-        assert_eq!(choose(&names, "Realtek"), Some(0));
-        assert_eq!(choose(&names, "Unplugged"), Some(1));
-        assert_eq!(choose(&names[..1], "Unplugged"), None);
     }
 }

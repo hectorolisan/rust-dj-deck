@@ -25,7 +25,7 @@ const RETRY: Duration = Duration::from_secs(2);
 pub struct App {
     look: settings::Look,
     output: Output,
-    /// Chosen output, empty for automatic.
+    /// Chosen output, empty for the one of the system.
     device: String,
     devices: Vec<String>,
     retried: Instant,
@@ -35,6 +35,7 @@ pub struct App {
     panel: Arc<Panel>,
     controller: Controller,
     connected: bool,
+    arrival: Option<Instant>,
     events: Receiver<Event>,
     decks: [DeckView; DECKS],
     browser: LibraryView,
@@ -96,6 +97,7 @@ impl App {
             panel,
             controller,
             connected: false,
+            arrival: None,
             events,
             decks: Default::default(),
             browser: LibraryView::new(),
@@ -197,9 +199,16 @@ impl App {
         let arrived = plugged && !self.connected;
         self.connected = plugged;
         let lost = self.output.lost() && self.retried.elapsed() > RETRY;
-        // Automatic means the sound card of the board when there is one.
-        let better = arrived && self.device.is_empty() && self.output.channels < 4;
-        if lost || better {
+        if arrived {
+            // Its sound card takes a bit longer than its controls.
+            self.arrival = Some(Instant::now());
+        }
+        let back = self.arrival.is_some_and(|at| at.elapsed() > RETRY);
+        if back {
+            self.arrival = None;
+        }
+        let missing = !self.device.is_empty() && self.output.name != self.device;
+        if lost || back && missing {
             self.retried = Instant::now();
             let _ = self.output.switch(&self.device);
         }
@@ -246,7 +255,7 @@ impl App {
             let (text, color) = if self.output.lost() {
                 (t("Sin salida de audio", "No audio output").to_owned(), p.tint("red"))
             } else {
-                let phones = if self.output.channels >= 4 {
+                let phones = if self.output.phones {
                     t(" · auriculares en 3-4", " · headphones on 3-4")
                 } else {
                     ""
@@ -299,10 +308,10 @@ impl App {
             }
         });
         ui.label(t("Salida de audio", "Audio output"));
-        let automatic = t("Automática", "Automatic");
+        let system = t("La del sistema", "System default");
         let mut chosen = None;
         for name in std::iter::once("").chain(self.devices.iter().map(String::as_str)) {
-            let label = if name.is_empty() { automatic } else { name };
+            let label = if name.is_empty() { system } else { name };
             if ui.selectable_label(self.device == name, label).clicked() {
                 chosen = Some(name.to_owned());
             }

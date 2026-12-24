@@ -288,6 +288,12 @@ struct Sampler {
     at: Option<f64>,
 }
 
+/// Channels 3-4 are the headphones of a controller. With more channels they are speakers of a home theater.
+// shortcut: studio cards with 6 outputs or more have no headphones, let the user choose the pair when asked.
+pub fn has_phones(channels: usize) -> bool {
+    channels == 4
+}
+
 pub struct Engine {
     rate: f32,
     commands: Consumer<Command>,
@@ -555,7 +561,7 @@ impl Engine {
                 continue;
             }
             frame[..2].copy_from_slice(&master);
-            if channels >= 4 {
+            if has_phones(channels) {
                 frame[2..4].copy_from_slice(&self.phones.run(phones));
             }
         }
