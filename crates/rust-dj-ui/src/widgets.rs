@@ -211,18 +211,75 @@ pub fn headphones(ui: &egui::Ui, center: Pos2, color: Color32) {
     }
 }
 
-/// Four corners that point out, or in when the window is already full screen. Returns whether it was clicked.
-pub fn fullscreen(ui: &mut egui::Ui, p: &Palette, on: bool) -> bool {
-    let label = if on { "Exit full screen" } else { "Full screen" };
-    let button = ui.add(egui::Button::new("").min_size(vec2(30.0, 0.0)));
-    button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
-    let (from, to) = if on { (2.0, 5.5) } else { (5.5, 2.0) };
-    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-        let at = |dx: f32, dy: f32| button.rect.center() + vec2(x * dx, y * dy);
-        let corner = vec![at(to, from), at(from, from), at(from, to)];
-        ui.painter().add(Shape::line(corner, Stroke::new(1.5, p.fg)));
+/// Icons of the menu, painted: the fonts do not have them.
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Assistant,
+    Library,
+    Settings,
+    Fullscreen,
+    Window,
+}
+
+impl Icon {
+    fn paint(self, painter: &egui::Painter, center: Pos2, color: Color32) {
+        let stroke = Stroke::new(1.5, color);
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        match self {
+            // A big and a small spark.
+            Self::Assistant => {
+                for (middle, size) in [(at(-1.0, 1.0), 5.5), (at(4.5, -4.5), 2.5)] {
+                    for (far, near) in [
+                        (vec2(0.0, size), vec2(size * 0.3, 0.0)),
+                        (vec2(size, 0.0), vec2(0.0, size * 0.3)),
+                    ] {
+                        let points = vec![middle + far, middle + near, middle - far, middle - near];
+                        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+                    }
+                }
+            }
+            // Two notes.
+            Self::Library => {
+                painter.add(Shape::line(
+                    vec![at(-2.5, 4.0), at(-2.5, -4.5), at(5.0, -5.5), at(5.0, 3.0)],
+                    stroke,
+                ));
+                painter.circle_filled(at(-4.0, 4.0), 2.2, color);
+                painter.circle_filled(at(3.5, 3.0), 2.2, color);
+            }
+            // Three faders.
+            Self::Settings => {
+                for (x, y) in [(-4.5, 2.0), (0.0, -2.5), (4.5, 1.0)] {
+                    painter.line_segment([at(x, -6.0), at(x, 6.0)], stroke);
+                    painter.circle_filled(at(x, y), 2.2, color);
+                }
+            }
+            // Four corners that point out, or in to go back to the window.
+            Self::Fullscreen | Self::Window => {
+                let (from, to) = if matches!(self, Self::Window) {
+                    (2.0, 5.5)
+                } else {
+                    (5.5, 2.0)
+                };
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let corner = [(to, from), (from, from), (from, to)].map(|(dx, dy)| at(x * dx, y * dy));
+                    painter.add(Shape::line(corner.to_vec(), stroke));
+                }
+            }
+        }
     }
-    button.on_hover_text(label).clicked()
+}
+
+/// Button of the menu, with its icon before the name.
+pub fn menu(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> egui::Response {
+    let place = egui::IdSalt::new("icon");
+    let button = egui::Button::new((egui::Atom::custom(place, Vec2::splat(14.0)), name)).selected(on);
+    let button = button.atom_ui(ui);
+    if let Some(rect) = button.rect(place) {
+        let color = ui.style().interact_selectable(&button.response, on).text_color();
+        icon.paint(ui.painter(), rect.center(), color);
+    }
+    button.response
 }
 
 /// Fader from 0 to 1, across the longest side of `size`. Double click goes to `home`. Returns the new value.

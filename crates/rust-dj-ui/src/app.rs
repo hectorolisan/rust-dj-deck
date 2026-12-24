@@ -2,7 +2,7 @@ use crate::deck_view::{self, DeckView};
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
-use crate::widgets::{self, card};
+use crate::widgets::{self, Icon, card};
 use crate::{credit, files, settings, theme, wave};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
@@ -269,10 +269,11 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let full = ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                if widgets::fullscreen(ui, p, full) {
+                let icon = if full { Icon::Window } else { Icon::Fullscreen };
+                if widgets::menu(ui, icon, "Full screen", full).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
-                let button = ui.button("Settings");
+                let button = widgets::menu(ui, Icon::Settings, "Settings", self.settings_open);
                 if button.clicked() {
                     self.devices = output::devices();
                     self.settings_open = !self.settings_open;
@@ -294,11 +295,14 @@ impl App {
                         self.settings(ui, p);
                     });
                 self.settings_open = open;
-                ui.toggle_value(&mut self.expanded, "Library");
-                let mut assist = self.panel.assist();
+                if widgets::menu(ui, Icon::Library, "Library", self.expanded).clicked() {
+                    self.expanded = !self.expanded;
+                }
+                let assist = self.panel.assist();
                 let help = "Only tracks that match in key and tempo";
-                if ui.toggle_value(&mut assist, "Assistant").on_hover_text(help).changed() {
-                    self.panel.set_assist(assist);
+                let button = widgets::menu(ui, Icon::Assistant, "Assistant", assist);
+                if button.on_hover_text(help).clicked() {
+                    self.panel.set_assist(!assist);
                 }
                 if let Some((text, at)) = &self.toast
                     && at.elapsed() < TOAST
