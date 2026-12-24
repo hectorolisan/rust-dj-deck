@@ -34,7 +34,8 @@ commands through `Remote` and read the same state, so neither talks to the other
   per-sample ramp (`Ramp`) over the speed. Jumps crossfade. Stems replace the track sample by sample, in the order drums, bass, melody, vocals.
 - `output.rs`: the default device of the system unless one is chosen. The engine lives in `Arc<Mutex>` and survives a change of
   device; `lost()` is true when the stream dies or the system default changes, and the app calls `switch`. Exactly 4 channels means headphones on 3-4
-  (`has_phones`); more are speakers of a home theater.
+  (`has_phones`); more are speakers of a home theater. The sound card of the board applies its MASTER and HEADPHONES knobs itself: with it as output
+  (`State::board_volume`) the engine leaves both at full volume and only shows them.
 - `controller/mod.rs`: a thread that waits for the board, asks for the position of its knobs, turns MIDI into `Command`s or `Event`s
   for the app, and sends only the lights that changed. `controller/inpulse200.rs` is the mapping, a pure `Mapper` tested with raw messages.
   Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.

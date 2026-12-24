@@ -212,8 +212,14 @@ impl Mapper {
         at: Instant,
     ) -> Option<Command> {
         let d = match part {
-            // 3 and 4 are the master and headphone knobs: the sound card of the board already applies them.
-            0 | 3 => return (number == 0x00).then_some(Command::Crossfader(knob)),
+            0 | 3 => {
+                return match number {
+                    0x00 => Some(Command::Crossfader(knob)),
+                    0x03 => Some(Command::Master(knob)),
+                    0x04 => Some(Command::Phones(knob)),
+                    _ => None,
+                };
+            }
             1 | 2 => part - 1,
             4 | 5 => part - 4,
             _ => return None,
@@ -509,9 +515,9 @@ mod tests {
         assert_eq!(b.deck(0).volume.get(), 0.0);
         b.knob(0xB0, 0x00, 16_383);
         assert_eq!(b.remote.state.crossfader.get(), 1.0);
-        // Master and headphones only change the sound card.
         b.knob(0xB0, 0x03, 0);
-        assert_eq!(b.remote.state.master.get(), 1.0);
+        b.knob(0xB0, 0x04, 0);
+        assert_eq!((b.remote.state.master.get(), b.remote.state.phones.get()), (0.0, 0.0));
     }
 
     #[test]

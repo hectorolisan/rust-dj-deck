@@ -59,8 +59,8 @@ pub enum Command {
     /// Crossfader for scratching: both decks at full volume except at the ends.
     SharpCurve(bool),
     Master(f32),
-    /// Headphones: 0 only the cued decks, 1 only the master.
-    CueMix(f32),
+    /// Volume of the headphones.
+    Phones(f32),
     LoadSample(usize, Option<Arc<Audio>>),
     PlaySample(usize),
     StopSample(usize),
@@ -108,7 +108,7 @@ impl Flag {
         self.0.load(Relaxed)
     }
 
-    fn set(&self, v: bool) {
+    pub(crate) fn set(&self, v: bool) {
         self.0.store(v, Relaxed);
     }
 }
@@ -191,7 +191,9 @@ pub struct State {
     pub crossfader: F32,
     pub sharp_curve: Flag,
     pub master: F32,
-    pub cue_mix: F32,
+    pub phones: F32,
+    /// The sound card of the board applies its own master and headphone knobs: here they are only shown.
+    pub board_volume: Flag,
     pub level: F32,
     pub samples: [Flag; SAMPLES],
 }
@@ -305,7 +307,8 @@ pub struct Engine {
     fade: [Smooth; DECKS],
     master: f32,
     master_level: Smooth,
-    cue_mix: f32,
+    phones_volume: f32,
+    phones_level: Smooth,
     samplers: [Sampler; SAMPLES],
     limiter: Limiter,
     phones: Limiter,
@@ -328,7 +331,8 @@ impl Engine {
             fade: [Smooth::new(1.0, 2.0, rate); DECKS],
             master: 1.0,
             master_level: Smooth::new(1.0, 5.0, rate),
-            cue_mix: 0.0,
+            phones_volume: 1.0,
+            phones_level: Smooth::new(1.0, 5.0, rate),
             samplers: std::array::from_fn(|_| Sampler { sound: None, at: None }),
             limiter: Limiter::new(rate),
             phones: Limiter::new(rate),
@@ -489,11 +493,8 @@ impl Engine {
             Command::Deck(d, command) => self.deck_command(d, command),
             Command::Crossfader(x) => self.crossfader = x.clamp(0.0, 1.0),
             Command::SharpCurve(on) => self.sharp = on,
-            Command::Master(v) => {
-                self.master = v;
-                self.master_level.target = v * v;
-            }
-            Command::CueMix(v) => self.cue_mix = v.clamp(0.0, 1.0),
+            Command::Master(v) => self.master = v.clamp(0.0, 1.0),
+            Command::Phones(v) => self.phones_volume = v.clamp(0.0, 1.0),
             Command::LoadSample(i, sound) => {
                 self.samplers[i].at = None;
                 if let Some(old) = std::mem::replace(&mut self.samplers[i].sound, sound) {
@@ -532,6 +533,9 @@ impl Engine {
                 self.follow(d);
             }
         }
+        let volume = |v: f32| if self.state.board_volume.get() { 1.0 } else { v * v };
+        self.master_level.target = volume(self.master);
+        self.phones_level.target = volume(self.phones_volume);
         let gains = crossfade(self.crossfader, self.sharp);
         for (fade, gain) in self.fade.iter_mut().zip(gains) {
             fade.target = gain;
@@ -552,7 +556,7 @@ impl Engine {
                 master = add(master, scale(x, ch.level.next() * fade.next()));
             }
             let master = scale(master, self.master_level.next());
-            let phones = add(scale(cued, 1.0 - self.cue_mix), scale(master, self.cue_mix));
+            let phones = scale(cued, self.phones_level.next());
             let master = self.limiter.run(master);
             peak = peak.max(master[0].abs()).max(master[1].abs());
             frame.fill(0.0);
@@ -617,7 +621,7 @@ impl Engine {
         s.crossfader.set(self.crossfader);
         s.sharp_curve.set(self.sharp);
         s.master.set(self.master);
-        s.cue_mix.set(self.cue_mix);
+        s.phones.set(self.phones_volume);
         s.level.set(peak.max(s.level.get() * fall));
         for (flag, sampler) in s.samples.iter().zip(&self.samplers) {
             flag.set(sampler.at.is_some());
@@ -708,8 +712,23 @@ mod tests {
         let out = run(&mut e, 1.0);
         assert!(out[0].abs() < 1e-3);
         assert!((out[2] - 0.25).abs() < 0.01);
-        r.send(Command::CueMix(1.0));
-        assert!(run(&mut e, 1.0)[2].abs() < 1e-3);
+        r.send(Command::Phones(0.5));
+        assert!((run(&mut e, 1.0)[2] - 0.0625).abs() < 0.01);
+    }
+
+    #[test]
+    fn volume_is_applied_once() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::PlayPause);
+        let full = run(&mut e, 1.0)[0];
+        r.send(Command::Master(0.5));
+        assert!((run(&mut e, 1.0)[0] - full / 4.0).abs() < 0.01);
+        assert_eq!(r.state.master.get(), 0.5);
+        // The sound card of the board does it by itself.
+        r.state.board_volume.set(true);
+        assert!((run(&mut e, 1.0)[0] - full).abs() < 0.01);
+        assert_eq!(r.state.master.get(), 0.5);
     }
 
     #[test]

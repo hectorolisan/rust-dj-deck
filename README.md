@@ -23,7 +23,7 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 | --- | --- |
 | Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 8 hot cues, beat loops, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve |
-| Mixer | Gain, 3-band EQ, filter, volume, crossfader with sharp cut, headphones cue and master limiter |
+| Mixer | Gain, 3-band EQ, filter, volume, crossfader with sharp cut, headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute, solo and volume, plus acapella and instrumental buttons |
 | Sampler | 8 one-shot pads |
@@ -54,6 +54,7 @@ It needs no setup. Every control works, and the lights follow the software.
 | Headphones | Cue the deck | Vinyl brake |
 | Wheel | Bend the pitch, scratch from the top in vinyl mode | Move fast through the track |
 | Browser knob | Move through the list; press to switch between tracks and playlists | Jump 10 tracks; press to expand the library |
+| MASTER, HEADPHONES | Volume of the output and of the headphones | |
 | LOAD | Load the selected track | Unload the deck |
 | ASSISTANT | Only tracks that match | |
 | HOT CUE pads | Set or play cues 1-4 | Delete them |

@@ -106,8 +106,9 @@ fn arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
         .collect()
 }
 
-/// Knob from 0 to 1, neutral in the middle. Drag to turn, double click to reset. Returns the new value.
-pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, color: Color32) -> Option<f32> {
+/// Knob from 0 to 1, neutral at `home`: the middle, or the end for a volume. Drag to turn, double click to reset.
+/// Returns the new value.
+pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, color: Color32) -> Option<f32> {
     const RADIUS: f32 = 14.0;
     let (rect, response) = ui.allocate_exact_size(vec2(44.0, 46.0), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), label));
@@ -118,9 +119,10 @@ pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, color: Colo
         arc(center, RADIUS, angle(0.0), angle(1.0)),
         Stroke::new(3.0, p.border),
     ));
-    if (value - 0.5).abs() > 0.004 {
+    let from = if home == 1.0 { 0.0 } else { home };
+    if (value - from).abs() > 0.004 {
         painter.add(Shape::line(
-            arc(center, RADIUS, angle(0.5), angle(value)),
+            arc(center, RADIUS, angle(from), angle(value)),
             Stroke::new(3.0, color),
         ));
     }
@@ -142,7 +144,7 @@ pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, color: Colo
         p.muted,
     );
     if response.double_clicked() {
-        return Some(0.5);
+        return Some(home);
     }
     let turned = -response.drag_delta().y / 150.0;
     (turned != 0.0).then(|| (value + turned).clamp(0.0, 1.0))

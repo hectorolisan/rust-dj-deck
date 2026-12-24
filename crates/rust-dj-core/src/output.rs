@@ -7,6 +7,9 @@ use cpal::{Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
+/// Sound cards with their own knobs for the master and the headphones.
+const BOARDS: [&str; 1] = ["DJControl Inpulse 200"];
+
 /// Frames asked to the engine at a time.
 const BLOCK: usize = 1024;
 
@@ -121,6 +124,8 @@ impl Output {
         self.stream = Some(stream);
         self.phones = has_phones(config.channels.into());
         self.name = name(&device);
+        let board = BOARDS.iter().any(|b| self.name.contains(b));
+        self.remote.state.board_volume.set(board);
         Ok(())
     }
 

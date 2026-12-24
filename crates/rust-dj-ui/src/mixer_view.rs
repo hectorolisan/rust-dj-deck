@@ -27,7 +27,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     let (knobs, fader) = if d == 0 { (0, 1) } else { (3, 2) };
     let mut knob = |row: usize, label: &str, value: f32, command: &dyn Fn(f32) -> C| {
         let turned = widgets::at(ui, cell(area, knobs, row), layout, |ui| {
-            widgets::knob(ui, p, label, value, color)
+            widgets::knob(ui, p, label, value, 0.5, color)
         });
         if let Some(v) = turned {
             remote.deck(d, command(v));
@@ -65,17 +65,22 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 4.0 + KNOB.y), Sense::hover());
     channel(ui, p, remote, 0, area);
     channel(ui, p, remote, 1, area);
-    let master = widgets::at(ui, cell(area, 1, 0), layout, |ui| {
-        widgets::knob(ui, p, "MASTER", state.master.get() / 2.0, p.brand)
-    });
-    if let Some(v) = master {
-        remote.send(Command::Master(v * 2.0));
-    }
-    let mix = widgets::at(ui, cell(area, 2, 0), layout, |ui| {
-        widgets::knob(ui, p, "CUE/MIX", state.cue_mix.get(), p.brand)
-    });
-    if let Some(v) = mix {
-        remote.send(Command::CueMix(v));
+    let master = Command::Master as fn(f32) -> Command;
+    let volumes = [
+        ("MASTER", state.master.get(), master),
+        ("HEADPHONES", state.phones.get(), Command::Phones),
+    ];
+    for (column, (label, value, command)) in (1..).zip(volumes) {
+        let turned = widgets::at(ui, cell(area, column, 0), layout, |ui| {
+            if state.board_volume.get() {
+                // Only the board can change it.
+                ui.disable();
+            }
+            widgets::knob(ui, p, label, value, 1.0, p.brand)
+        });
+        if let Some(v) = turned {
+            remote.send(command(v));
+        }
     }
     let levels = [&state.decks[0].level, &state.level, &state.decks[1].level];
     for (level, x) in levels.into_iter().zip([-10.0, 0.0, 10.0]) {
