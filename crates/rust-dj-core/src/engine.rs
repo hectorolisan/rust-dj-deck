@@ -55,6 +55,7 @@ pub enum Command {
     Deck(usize, DeckCommand),
     /// 0 is the left deck, 1 the right one.
     Crossfader(f32),
+    Crossfade(Crossfade),
     Master(f32),
     /// Volume of the headphones.
     Phones(f32),
@@ -185,12 +186,27 @@ impl DeckState {
 pub struct State {
     pub decks: [DeckState; DECKS],
     pub crossfader: F32,
+    fade_power: Flag,
+    fade_speed: F32,
+    fade_reverse: Flag,
+    fade_off: Flag,
     pub master: F32,
     pub phones: F32,
     /// The sound card of the board applies its own master and headphone knobs: here they are only shown.
     pub board_volume: Flag,
     pub level: F32,
     pub samples: [Flag; SAMPLES],
+}
+
+impl State {
+    pub fn crossfade(&self) -> Crossfade {
+        Crossfade {
+            power: self.fade_power.get(),
+            speed: self.fade_speed.get(),
+            reverse: self.fade_reverse.get(),
+            off: self.fade_off.get(),
+        }
+    }
 }
 
 /// Handle to the engine, shared by the interface and the controller.
@@ -222,10 +238,47 @@ fn knob_gain(knob: f32, max: f32) -> f32 {
     if k <= 1.0 { k * k } else { 1.0 + (k - 1.0) * (max - 1.0) }
 }
 
-/// Gains of both decks for a crossfader position from 0 to 1. Both play in full in the middle.
-fn crossfade(x: f32) -> [f32; DECKS] {
-    let (right, left) = (x * std::f32::consts::FRAC_PI_2).sin_cos();
-    [left, right].map(|g| (g * std::f32::consts::SQRT_2).min(1.0))
+/// How the crossfader goes from one deck to the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossfade {
+    /// Constant power instead of linear.
+    pub power: bool,
+    /// From 0, the whole way to open a deck, to 1, a cut at the very end.
+    pub speed: f32,
+    pub reverse: bool,
+    /// Both decks play in full wherever it is.
+    pub off: bool,
+}
+
+impl Default for Crossfade {
+    /// Both decks play in full in the middle.
+    fn default() -> Self {
+        Self {
+            power: false,
+            speed: 0.5,
+            reverse: false,
+            off: false,
+        }
+    }
+}
+
+impl Crossfade {
+    /// Gains of both decks for a position from 0 to 1.
+    fn gains(self, x: f32) -> [f32; DECKS] {
+        if self.off {
+            return [1.0; DECKS];
+        }
+        let x = if self.reverse { 1.0 - x } else { x };
+        let way = (1.0 - self.speed).max(0.02);
+        [1.0 - x, x].map(|open| {
+            let g = (open / way).min(1.0);
+            if self.power {
+                (g * std::f32::consts::FRAC_PI_2).sin()
+            } else {
+                g
+            }
+        })
+    }
 }
 
 struct Channel {
@@ -294,6 +347,7 @@ pub struct Engine {
     state: Arc<State>,
     channels: [Channel; DECKS],
     crossfader: f32,
+    crossfade: Crossfade,
     fade: [Smooth; DECKS],
     master: f32,
     master_level: Smooth,
@@ -317,6 +371,7 @@ impl Engine {
             state: state.clone(),
             channels: std::array::from_fn(|_| Channel::new(rate)),
             crossfader: 0.5,
+            crossfade: Crossfade::default(),
             fade: [Smooth::new(1.0, 2.0, rate); DECKS],
             master: 1.0,
             master_level: Smooth::new(1.0, 5.0, rate),
@@ -483,6 +538,12 @@ impl Engine {
         match command {
             Command::Deck(d, command) => self.deck_command(d, command),
             Command::Crossfader(x) => self.crossfader = x.clamp(0.0, 1.0),
+            Command::Crossfade(c) => {
+                self.crossfade = Crossfade {
+                    speed: c.speed.clamp(0.0, 1.0),
+                    ..c
+                }
+            }
             Command::Master(v) => self.master = v.clamp(0.0, 1.0),
             Command::Phones(v) => self.phones_volume = v.clamp(0.0, 1.0),
             Command::LoadSample(i, sound) => {
@@ -526,7 +587,7 @@ impl Engine {
         let volume = |v: f32| if self.state.board_volume.get() { 1.0 } else { v * v };
         self.master_level.target = volume(self.master);
         self.phones_level.target = volume(self.phones_volume);
-        let gains = crossfade(self.crossfader);
+        let gains = self.crossfade.gains(self.crossfader);
         for (fade, gain) in self.fade.iter_mut().zip(gains) {
             fade.target = gain;
         }
@@ -608,6 +669,10 @@ impl Engine {
         }
         let s = &self.state;
         s.crossfader.set(self.crossfader);
+        s.fade_power.set(self.crossfade.power);
+        s.fade_speed.set(self.crossfade.speed);
+        s.fade_reverse.set(self.crossfade.reverse);
+        s.fade_off.set(self.crossfade.off);
         s.master.set(self.master);
         s.phones.set(self.phones_volume);
         s.level.set(peak.max(s.level.get() * fall));
@@ -646,12 +711,51 @@ mod tests {
 
     #[test]
     fn crossfader_plays_both_in_the_middle() {
-        assert_eq!(crossfade(0.0)[1], 0.0);
-        assert!(crossfade(1.0)[0] < 1e-6);
-        assert!(crossfade(0.25)[1] < 0.6);
-        for g in crossfade(0.5) {
-            assert!((g - 1.0).abs() < 1e-5);
+        let fade = Crossfade::default();
+        assert_eq!(fade.gains(0.0), [1.0, 0.0]);
+        assert_eq!(fade.gains(0.25), [1.0, 0.5]);
+        assert_eq!(fade.gains(0.5), [1.0, 1.0]);
+        assert_eq!(fade.gains(1.0), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn crossfader_curves() {
+        let fade = |power, speed| Crossfade {
+            power,
+            speed,
+            ..Default::default()
+        };
+        // The slowest ones keep the sum or the power of both decks.
+        for x in [0.0, 0.3, 0.5, 0.8, 1.0] {
+            let [a, b] = fade(false, 0.0).gains(x);
+            assert!((a + b - 1.0).abs() < 1e-5);
+            let [a, b] = fade(true, 0.0).gains(x);
+            assert!((a * a + b * b - 1.0).abs() < 1e-5);
         }
+        // The fastest ones cut at the ends.
+        for power in [false, true] {
+            assert_eq!(fade(power, 1.0).gains(0.0), [1.0, 0.0]);
+            assert_eq!(fade(power, 1.0).gains(0.03), [1.0, 1.0]);
+        }
+    }
+
+    #[test]
+    fn crossfader_can_be_reversed_and_off() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::PlayPause);
+        r.send(Command::Crossfader(1.0));
+        assert!(run(&mut e, 1.0)[0].abs() < 1e-3);
+        let mut fade = r.state.crossfade();
+        assert_eq!(fade, Crossfade::default());
+        fade.reverse = true;
+        r.send(Command::Crossfade(fade));
+        assert!((run(&mut e, 1.0)[0] - 0.25).abs() < 0.01);
+        assert_eq!(r.state.crossfade(), fade);
+        r.send(Command::Crossfader(0.0));
+        assert!(run(&mut e, 1.0)[0].abs() < 1e-3);
+        r.send(Command::Crossfade(Crossfade { off: true, ..fade }));
+        assert!((run(&mut e, 1.0)[0] - 0.25).abs() < 0.01);
     }
 
     #[test]

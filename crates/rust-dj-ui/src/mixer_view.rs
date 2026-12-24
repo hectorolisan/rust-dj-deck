@@ -94,17 +94,23 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     }
 
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, CROSSFADER), Sense::hover());
-    for (d, name, side) in [(0, "A", rect.left() + 8.0), (1, "B", rect.right() - 8.0)] {
+    let fade = state.crossfade();
+    for (d, name) in ["A", "B"].into_iter().enumerate() {
+        let left = (d == 0) != fade.reverse;
+        let side = if left { rect.left() + 8.0 } else { rect.right() - 8.0 };
         ui.painter().text(
             pos2(side, rect.center().y),
             Align2::CENTER_CENTER,
             name,
             FontId::proportional(12.0),
-            deck_color(p, d),
+            if fade.off { p.muted } else { deck_color(p, d) },
         );
     }
     let rect = rect.shrink2(vec2(22.0, 0.0));
     let moved = widgets::at(ui, rect, layout, |ui| {
+        if fade.off {
+            ui.disable();
+        }
         widgets::fader(ui, p, "Crossfader", state.crossfader.get(), 0.5, rect.size())
     });
     if let Some(v) = moved {

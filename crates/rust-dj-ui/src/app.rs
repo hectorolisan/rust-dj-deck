@@ -80,6 +80,9 @@ impl App {
                 remote.deck(deck, DeckCommand::Motor(motor));
             }
         }
+        if let Some(fade) = settings::parse_crossfade(&library.setting("crossfader")) {
+            remote.send(Command::Crossfade(fade));
+        }
         let (tx, events) = channel();
         let ctx = cc.egui_ctx.clone();
         let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
@@ -335,6 +338,9 @@ impl App {
                 self.check(saved);
             }
         });
+        settings::section(ui, p, "Crossfader", "From one deck to the other", |ui| {
+            settings::crossfader(ui, p, &self.remote);
+        });
         settings::section(ui, p, "Vinyl brake", "Stop and start like a turntable", |ui| {
             settings::motor(ui, p, &self.remote);
         });
@@ -485,6 +491,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let fade = settings::crossfade_text(&self.remote.state.crossfade());
+        let _ = self.library.set_setting("crossfader", &fade);
         for d in 0..DECKS {
             let motor = self.remote.state.decks[d].motor();
             let _ = self

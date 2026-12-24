@@ -32,7 +32,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | --- | --- |
 | Decks | Play, cue, sync, tempo (±8, ±16 or ±50 %), 4 hot cues, beat loops, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
-| Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader, headphones cue and volume, and master limiter |
+| Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, slow to fast, reverse or off), headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
 | Sampler | 8 one-shot pads |

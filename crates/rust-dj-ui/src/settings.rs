@@ -4,7 +4,7 @@ use crate::theme::{self, Palette};
 use crate::widgets;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, vec2};
 use rust_dj_core::deck::{Curve, MAX_MOTOR};
-use rust_dj_core::engine::{DeckCommand, Remote};
+use rust_dj_core::engine::{Command, Crossfade, DeckCommand, Remote};
 
 pub const WIDTH: f32 = 380.0;
 /// Width of the controls, on the right of their names.
@@ -12,6 +12,7 @@ const CONTROL: f32 = 224.0;
 /// Names of devices are long.
 const DEVICE: f32 = 270.0;
 const ROW: f32 = 30.0;
+const OFF: &str = "Off";
 
 /// Titled card. The hint says what it is for.
 pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -29,7 +30,8 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: imp
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            add(ui);
+            // Two sections may have a control with the same name.
+            ui.push_id(title, add);
         });
     ui.add_space(10.0);
 }
@@ -85,28 +87,82 @@ pub fn output(ui: &mut egui::Ui, p: &Palette, device: &str, devices: &[String]) 
     chosen
 }
 
-/// Slider for the seconds of the platter, in steps of 50 ms.
-fn seconds(ui: &mut egui::Ui, p: &Palette, name: &str, value: &mut f32) {
+/// Checkboxes side by side, each with its name.
+pub fn checks<const N: usize>(ui: &mut egui::Ui, options: [(&str, &mut bool); N]) {
+    ui.horizontal(|ui| {
+        ui.set_height(ROW);
+        ui.spacing_mut().item_spacing.x = 20.0;
+        for (name, on) in options {
+            ui.checkbox(on, RichText::new(name).size(12.0));
+        }
+    });
+}
+
+/// Slider from 0 to 1 with its value in words. Returns the new one.
+fn slider(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, value: f32, home: f32) -> Option<f32> {
+    let mut moved = None;
     row(ui, name, |ui| {
         const TEXT: f32 = 48.0;
-        let text = if *value == 0.0 {
-            "Off".into()
-        } else {
-            format!("{value:.2} s")
-        };
         let (rect, _) = ui.allocate_exact_size(vec2(TEXT, ROW), Sense::hover());
         ui.painter().text(
             rect.right_center(),
             egui::Align2::RIGHT_CENTER,
             text,
             theme::mono(11.0),
-            if *value == 0.0 { p.muted } else { p.fg },
+            if text == OFF { p.muted } else { p.fg },
         );
         let size = vec2(CONTROL - TEXT - ui.spacing().item_spacing.x, 18.0);
-        if let Some(v) = widgets::fader(ui, p, name, *value / MAX_MOTOR, 0.0, size) {
-            *value = (v * MAX_MOTOR * 20.0).round() / 20.0;
-        }
+        moved = widgets::fader(ui, p, name, value, home, size);
     });
+    moved
+}
+
+/// Seconds of the platter, in steps of 50 ms.
+fn seconds(ui: &mut egui::Ui, p: &Palette, name: &str, value: &mut f32) {
+    let text = if *value == 0.0 {
+        OFF.into()
+    } else {
+        format!("{value:.2} s")
+    };
+    if let Some(v) = slider(ui, p, name, &text, *value / MAX_MOTOR, 0.0) {
+        *value = (v * MAX_MOTOR * 20.0).round() / 20.0;
+    }
+}
+
+pub fn crossfader(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
+    let old = remote.state.crossfade();
+    let mut new = old;
+    choice(ui, p, "Curve", &[(false, "Linear"), (true, "Power")], &mut new.power);
+    let text = match (old.speed * 100.0).round() as u32 {
+        0 => "Slow".into(),
+        100 => "Fast".into(),
+        percent => format!("{percent} %"),
+    };
+    if let Some(v) = slider(ui, p, "Speed", &text, old.speed, Crossfade::default().speed) {
+        new.speed = (v * 20.0).round() / 20.0;
+    }
+    checks(ui, [("Reverse", &mut new.reverse), ("Disable", &mut new.off)]);
+    if new != old {
+        remote.send(Command::Crossfade(new));
+    }
+}
+
+/// Crossfader settings in one line of text.
+pub fn crossfade_text(c: &Crossfade) -> String {
+    format!("{} {} {} {}", c.power, c.speed, c.reverse, c.off)
+}
+
+pub fn parse_crossfade(text: &str) -> Option<Crossfade> {
+    let parts: Vec<_> = text.split(' ').collect();
+    let [power, speed, reverse, off] = parts[..] else {
+        return None;
+    };
+    Some(Crossfade {
+        power: power.parse().ok()?,
+        speed: speed.parse().ok()?,
+        reverse: reverse.parse().ok()?,
+        off: off.parse().ok()?,
+    })
 }
 
 /// Vinyl brake and spin-up, one deck at a time.
@@ -127,5 +183,22 @@ pub fn motor(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     choice(ui, p, "Curve", &curves, &mut new.curve);
     if new != old {
         remote.deck(deck, DeckCommand::Motor(new));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crossfader_settings_round_trip() {
+        let fade = Crossfade {
+            power: true,
+            speed: 0.35,
+            reverse: false,
+            off: true,
+        };
+        assert_eq!(parse_crossfade(&crossfade_text(&fade)), Some(fade));
+        assert_eq!(parse_crossfade(""), None);
     }
 }
