@@ -35,7 +35,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
-| Sampler | 8 one-shot pads |
+| Sampler | 8 one-shot pads. The first four come with an airhorn, a siren, a subdrop and a sweep up, made by the app itself; right click a pad to change or remove its sound |
 | Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
 | Languages | English and Spanish, in the settings |
 | Assistant | Shows only the tracks that match the one playing in key and tempo |

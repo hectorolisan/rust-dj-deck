@@ -249,9 +249,14 @@ impl Library {
 
     /// Empty when it was never set.
     pub fn setting(&self, key: &str) -> String {
+        self.saved(key).unwrap_or_default()
+    }
+
+    /// Tells a setting that was never saved from an empty one.
+    pub fn saved(&self, key: &str) -> Option<String> {
         self.db()
             .query_row("SELECT value FROM settings WHERE key = ?", [key], |r| r.get(0))
-            .unwrap_or_default()
+            .ok()
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -364,6 +369,9 @@ mod tests {
     fn settings_default_to_empty() {
         let l = library();
         assert_eq!(l.setting("theme"), "");
+        assert_eq!(l.saved("theme"), None);
+        l.set_setting("theme", "").unwrap();
+        assert_eq!(l.saved("theme"), Some(String::new()));
         l.set_setting("theme", "dark").unwrap();
         l.set_setting("theme", "light").unwrap();
         assert_eq!(l.setting("theme"), "light");

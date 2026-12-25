@@ -48,6 +48,8 @@ commands through `Remote` and read the same state, so neither talks to the other
   downloaded on first use from a pinned revision and checked by SHA-256. `separate` does the overlap-add and takes the model as a closure, so tests need no
   model. `Cache` keeps 4 WAVs per track in `<data>/stems`, named by the hash of its path.
 - `library.rs`: SQLite in the data dir (`dev.hectorolisan.rust-dj-deck`), also the settings (`setting`/`set_setting`).
+- `sounds.rs`: the default sounds of the sampler, synthesized. A pad gets its own only while its `sample.N` setting was never saved: an empty one means that the user
+  removed it.
 - UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
   parts, `widgets.rs` has the painted controls, `i18n.rs` has `t(english, spanish)`: every visible text goes through it, except what is printed on the board. `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
 

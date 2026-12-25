@@ -12,6 +12,7 @@ use rust_dj_core::engine::{Command, Crossfade, DECKS, DeckCommand, Remote, SAMPL
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
+use rust_dj_core::sounds;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -114,9 +115,11 @@ impl App {
             toast: None,
         };
         for i in 0..SAMPLES {
-            let path = app.library.setting(&format!("sample.{i}"));
-            if !path.is_empty() {
-                app.load_sample(i, path);
+            match app.library.saved(&format!("sample.{i}")) {
+                Some(path) if !path.is_empty() => app.load_sample(i, path),
+                // The user left this pad empty.
+                Some(_) => {}
+                None => app.default_sample(i),
             }
         }
         Ok(app)
@@ -135,6 +138,15 @@ impl App {
             Ok(sound) => remote.send(Command::LoadSample(i, Some(Arc::new(sound)))),
             Err(e) => jobs.fail(format!("{path}: {e}")),
         });
+    }
+
+    fn default_sample(&mut self, i: usize) {
+        let Some((name, make)) = sounds::SOUNDS.get(i) else {
+            return;
+        };
+        self.samples[i] = (*name).into();
+        let remote = self.remote.clone();
+        std::thread::spawn(move || remote.send(Command::LoadSample(i, Some(Arc::new(make())))));
     }
 
     fn sample(&mut self, action: SampleAction) {
