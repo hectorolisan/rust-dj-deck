@@ -178,6 +178,28 @@ impl Jobs {
         Ok(())
     }
 
+    /// Finds the beat of a track from scratch, for a grid that was spoiled by hand.
+    pub fn find_grid(self: &Arc<Self>, id: i64) {
+        let jobs = self.clone();
+        thread::spawn(move || {
+            let found = jobs.library.track(id).and_then(|row| {
+                let audio = decode::decode(&row.path)?;
+                let analysis = analysis::analyze(&audio);
+                jobs.library.save_analysis(id, audio.seconds(), &analysis)?;
+                Ok(analysis.grid)
+            });
+            match found {
+                Ok(grid) => {
+                    for deck in 0..DECKS {
+                        jobs.remote.deck(deck, DeckCommand::Grid(id, grid));
+                    }
+                    jobs.touch();
+                }
+                Err(e) => jobs.fail(e.to_string()),
+            }
+        });
+    }
+
     /// Makes the stems of a track, and puts them on the decks that have it.
     pub fn separate(&self, id: i64) {
         let mut separating = self.separating.lock().unwrap();

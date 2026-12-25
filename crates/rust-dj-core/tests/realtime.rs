@@ -1,7 +1,7 @@
 //! The audio callback must not allocate or free.
 
 use rust_dj_core::deck::{Audio, Curve, Grid, HOT_CUES, Motor, Stems, Track};
-use rust_dj_core::engine::{Command, Crossfade, DeckCommand as C, Engine};
+use rust_dj_core::engine::{Command, Crossfade, DeckCommand as C, Engine, SyncMode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -84,6 +84,7 @@ fn callback_does_not_allocate() {
         remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
         remote.send(Command::PlaySample(0));
         remote.send(Command::Crossfade(Crossfade::default()));
+        remote.send(Command::SyncMode(SyncMode::Smart));
         // The queue is short on purpose: a full one must not allocate either.
         let (queue, _reader) = rtrb::RingBuffer::new(1000);
         remote.send(Command::Record(Some(queue)));

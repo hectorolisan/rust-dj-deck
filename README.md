@@ -30,7 +30,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync, tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, scratch and pitch bend |
+| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
 | Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
@@ -45,7 +45,11 @@ Each track is analyzed once. Stems are made when you press any of their pads, or
 MIT), and a track takes about a third of its length on a recent laptop and around 5 GB of memory while it works. They are
 kept as WAV (about 40 MB per minute) and removed with the track.
 
-If the tempo or the beat of a track is wrong, click its BPM to correct them.
+If the tempo or the beat of a track is wrong, click its BPM to correct them: type the tempo, tap along, set where a bar starts, or
+choose *Edit on the waveform* to drag the beats (with Shift, to stretch them). *Analyze again* starts over.
+
+Right click SYNC to choose how it works: **Beat** takes the tempo and the beat of the other deck until a tempo fader moves, **Tempo**
+only the tempo, and **Smart** stays on the beat of the other deck through its fader, jumps and loops.
 
 ## Audio output
 
@@ -61,7 +65,7 @@ It needs no setup. Every control works, and the lights follow the software.
 | --- | --- | --- |
 | PLAY | Play / pause | Play again from the cue |
 | CUE | Cue (hold to listen) | Go to the start |
-| SYNC | Match the tempo and the beat of the other deck, until a tempo fader moves | Original tempo |
+| SYNC | Match the other deck (right click on screen: Beat, Tempo or Smart) | Original tempo |
 | LOOP | 4-beat loop on / off | Vinyl mode on / off (starts on) |
 | 1/2, X2 | Halve or double the loop | Loop in, loop out |
 | Headphones | Cue the deck | Vinyl brake |
