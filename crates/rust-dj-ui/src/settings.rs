@@ -144,14 +144,14 @@ pub fn crossfader(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
         &mut new.power,
     );
     let text = match (old.speed * 100.0).round() as u32 {
-        0 => t("Slow", "Lento").into(),
-        100 => t("Fast", "Rápido").into(),
+        0 => t("Smooth", "Suave").into(),
+        100 => t("Sharp", "Brusca").into(),
         percent => format!("{percent} %"),
     };
     if let Some(v) = slider(
         ui,
         p,
-        t("Speed", "Velocidad"),
+        t("Transition", "Transición"),
         &text,
         old.speed,
         Crossfade::default().speed,
