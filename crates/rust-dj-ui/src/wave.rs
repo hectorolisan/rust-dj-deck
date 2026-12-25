@@ -311,14 +311,7 @@ pub fn scrolling(
             } else {
                 Rect::from_min_size(corner, vec2(12.0, 12.0))
             };
-            painter.rect_filled(flag, 0, p.tint(name));
-            painter.text(
-                flag.center(),
-                egui::Align2::CENTER_CENTER,
-                i + 1,
-                egui::FontId::proportional(9.0),
-                crate::widgets::contrast(p.tint(name)),
-            );
+            cue_flag(&painter, p, flag, i);
         }
     }
     strip.line(&painter, length / 2.0, Stroke::new(2.0, p.tint("red")));
@@ -340,6 +333,25 @@ pub fn scrolling(
         done: response.drag_stopped(),
     });
     (rect, drag)
+}
+
+/// Number of a hot cue on its color.
+fn cue_flag(painter: &egui::Painter, p: &Palette, flag: Rect, cue: usize) {
+    let color = p.tint(CUE_COLORS[cue]);
+    painter.rect_filled(flag, 0, color);
+    painter.text(
+        flag.center(),
+        egui::Align2::CENTER_CENTER,
+        cue + 1,
+        egui::FontId::proportional(9.0),
+        crate::widgets::contrast(color),
+    );
+}
+
+/// Place of a loop in the whole track, wide enough to be seen.
+fn loop_span(from: f32, to: f32) -> egui::Rangef {
+    let extra = ((4.0 - (to - from)) / 2.0).max(0.0);
+    egui::Rangef::new(from - extra, to + extra)
 }
 
 /// Whole track. Click to jump. Returns the seconds to go to.
@@ -367,14 +379,30 @@ pub fn whole(
     // What has been played is dimmed.
     let played = Rect::from_x_y_ranges(rect.left()..=x_of(position), rect.y_range());
     painter.rect_filled(played, 0, p.bg.gamma_multiply(0.6));
+    let strength = if deck.looping.get() { 1.0 } else { 0.4 };
+    let green = p.tint("green").gamma_multiply(strength);
+    let around = deck
+        .bounds()
+        .map(|(start, end)| Rect::from_x_y_ranges(loop_span(x_of(start), x_of(end)), rect.y_range()));
+    if let Some(area) = around {
+        painter.rect_filled(area, 0, green.gamma_multiply(0.5));
+    }
     for (i, name) in CUE_COLORS.iter().enumerate() {
-        if let Some(at) = deck.cue(i) {
-            painter.vline(x_of(at), rect.y_range(), Stroke::new(2.0, p.tint(name)));
+        if let Some(x) = deck.cue(i).map(x_of) {
+            painter.vline(x, rect.y_range(), Stroke::new(2.0, p.tint(name)));
+            // At the end of the track it goes to the other side.
+            let left = if x + 11.0 > rect.right() { x - 11.0 } else { x };
+            let flag = Rect::from_min_size(pos2(left, rect.top()), vec2(11.0, 11.0));
+            cue_flag(&painter, p, flag, i);
         }
     }
     for (start, end) in (0..LOOPS).filter_map(|i| deck.saved_loop(i)) {
         let area = Rect::from_x_y_ranges(x_of(start)..=x_of(end), rect.bottom() - 3.0..=rect.bottom());
         painter.rect_filled(area, 0, p.tint("green"));
+    }
+    if let Some(area) = around {
+        // Over the cues: a loop is often thinner than their flags.
+        painter.rect_stroke(area, 0, Stroke::new(1.5, green), egui::StrokeKind::Outside);
     }
     painter.vline(x_of(position), rect.y_range(), Stroke::new(2.0, p.tint("red")));
     let to = response.interact_pointer_pos()?;
@@ -385,6 +413,12 @@ pub fn whole(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_loops_can_be_seen() {
+        assert_eq!(loop_span(10.0, 30.0), egui::Rangef::new(10.0, 30.0));
+        assert_eq!(loop_span(10.0, 11.0), egui::Rangef::new(8.5, 12.5));
+    }
 
     #[test]
     fn upright_time_goes_up() {
