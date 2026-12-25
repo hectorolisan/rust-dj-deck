@@ -70,6 +70,14 @@ impl Tempo {
     }
 }
 
+/// The crossfader has no notches, and one that stops just before its end would let the other deck through.
+fn settle(fader: f32) -> f32 {
+    [0.0, 0.5, 1.0]
+        .into_iter()
+        .find(|stop| (fader - stop).abs() < 0.015)
+        .unwrap_or(fader)
+}
+
 /// Signed steps of a wheel.
 fn steps(value: u8) -> f64 {
     let v = f64::from(value);
@@ -214,7 +222,7 @@ impl Mapper {
         let d = match part {
             0 | 3 => {
                 return match number {
-                    0x00 => Some(Command::Crossfader(knob)),
+                    0x00 => Some(Command::Crossfader(settle(knob))),
                     0x03 => Some(Command::Master(knob)),
                     0x04 => Some(Command::Phones(knob)),
                     _ => None,
@@ -524,6 +532,12 @@ mod tests {
         assert_eq!(b.deck(0).volume.get(), 0.0);
         b.knob(0xB0, 0x00, 16_383);
         assert_eq!(b.remote.state.crossfader.get(), 1.0);
+        for (value, stop) in [(200, 0.0), (8_402, 0.5), (16_200, 1.0)] {
+            b.knob(0xB0, 0x00, value);
+            assert_eq!(b.remote.state.crossfader.get(), stop);
+        }
+        b.knob(0xB0, 0x00, 12_287);
+        assert!((b.remote.state.crossfader.get() - 0.75).abs() < 1e-3);
         b.knob(0xB0, 0x03, 0);
         b.knob(0xB0, 0x04, 0);
         assert_eq!((b.remote.state.master.get(), b.remote.state.phones.get()), (0.0, 0.0));
