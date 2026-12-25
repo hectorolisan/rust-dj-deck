@@ -88,6 +88,9 @@ impl App {
         }
         panel.set_tempo_reverse(library.setting("tempo_reverse") != "false");
         for deck in 0..DECKS {
+            if let Ok(beats) = library.setting(&format!("quantize.{deck}")).parse() {
+                remote.deck(deck, DeckCommand::Quantize(beats));
+            }
             if let Some(motor) = deck_view::parse_motor(&library.setting(&format!("motor.{deck}"))) {
                 remote.deck(deck, DeckCommand::Motor(motor));
             }
@@ -674,6 +677,8 @@ impl eframe::App for App {
         let sync = self.remote.state.sync() as u32;
         let _ = self.library.set_setting("sync", &sync.to_string());
         for d in 0..DECKS {
+            let beats = self.remote.state.decks[d].quantize.get();
+            let _ = self.library.set_setting(&format!("quantize.{d}"), &beats.to_string());
             let motor = self.remote.state.decks[d].motor();
             let _ = self
                 .library

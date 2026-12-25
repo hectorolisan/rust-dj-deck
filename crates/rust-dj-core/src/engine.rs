@@ -1,7 +1,7 @@
 //! The mixer that runs in the audio callback, and the `Remote` that everything else uses to drive it.
 //! The callback never locks, allocates or frees: commands come in and old sounds go out through lock-free queues.
 
-use crate::deck::{Audio, Curve, Deck, Grid, HOT_CUES, MAX_MOTOR, Motor, STEMS, Stems, Track};
+use crate::deck::{Audio, Bounds, Curve, Deck, Grid, HOT_CUES, LOOPS, MAX_MOTOR, Motor, STEMS, Stems, Track};
 use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -27,6 +27,14 @@ pub enum DeckCommand {
     Seek(f64),
     HotCue(usize, bool),
     ClearCue(usize),
+    /// Beats, negative to go back.
+    BeatJump(f64),
+    /// Slot of the bar, beats that repeat, and whether the pad is held.
+    Slice(usize, f64, bool),
+    SavedLoop(usize),
+    ClearLoop(usize),
+    /// Beats that cues, loops and jumps are rounded to, 0 for off.
+    Quantize(f64),
     ToggleLoop,
     /// Changes the size of the loop by a factor.
     ScaleLoop(f64),
@@ -132,6 +140,10 @@ pub struct DeckState {
     bpm: F64,
     first_beat: F64,
     cues: [F64; HOT_CUES],
+    loops: [(F64, F64); LOOPS],
+    /// Beats, 0 when it is off.
+    pub quantize: F64,
+    slice: AtomicU32,
     pub looping: Flag,
     pub loop_beats: F64,
     loop_start: F64,
@@ -177,7 +189,17 @@ impl DeckState {
         some(self.cues[slot].get())
     }
 
-    pub fn bounds(&self) -> Option<(f64, f64)> {
+    pub fn saved_loop(&self, slot: usize) -> Option<Bounds> {
+        let (start, end) = &self.loops[slot];
+        some(start.get()).map(|start| (start, end.get()))
+    }
+
+    /// Slot of the slicer that is held.
+    pub fn slice(&self) -> Option<usize> {
+        (self.slice.load(Relaxed) as usize).checked_sub(1)
+    }
+
+    pub fn bounds(&self) -> Option<Bounds> {
         some(self.loop_start.get()).map(|start| (start, self.loop_end.get()))
     }
 
@@ -514,7 +536,14 @@ impl Engine {
         // A nudge corrects the beat by hand; any jump starts again on the beat.
         match command {
             C::Nudge(_) => self.channels.iter_mut().for_each(|ch| ch.slipped = true),
-            C::PlayPause | C::Stutter | C::Cue(_) | C::Seek(_) | C::HotCue(..) | C::Sync | C::Touch(_) => {
+            C::PlayPause
+            | C::Stutter
+            | C::Cue(_)
+            | C::Seek(_)
+            | C::HotCue(..)
+            | C::SavedLoop(_)
+            | C::Sync
+            | C::Touch(_) => {
                 self.channels.iter_mut().for_each(|ch| ch.slipped = false);
             }
             _ => {}
@@ -572,6 +601,11 @@ impl Engine {
             C::Seek(to) => ch.deck.seek(to),
             C::HotCue(slot, down) => ch.deck.hot_cue(slot, down),
             C::ClearCue(slot) => ch.deck.cues[slot] = None,
+            C::BeatJump(beats) => ch.deck.beat_jump(beats),
+            C::Slice(slot, beats, down) => ch.deck.slice(slot, beats, down),
+            C::SavedLoop(slot) => ch.deck.saved_loop(slot),
+            C::ClearLoop(slot) => ch.deck.loops[slot] = None,
+            C::Quantize(beats) => ch.deck.quantize = beats.clamp(0.0, 4.0),
             C::ToggleLoop => ch.deck.toggle_loop(),
             C::ScaleLoop(factor) => ch.deck.scale_loop(factor),
             C::LoopIn => ch.deck.loop_in(),
@@ -747,6 +781,13 @@ impl Engine {
             for (cue, v) in s.cues.iter().zip(deck.cues) {
                 cue.set(v.unwrap_or(f64::NAN));
             }
+            for ((start, end), v) in s.loops.iter().zip(deck.loops) {
+                let (a, b) = v.unwrap_or((f64::NAN, f64::NAN));
+                end.set(b);
+                start.set(a);
+            }
+            s.quantize.set(deck.quantize);
+            s.slice.store(deck.slicing().map_or(0, |i| i as u32 + 1), Relaxed);
             s.looping.set(deck.looping);
             s.loop_beats.set(deck.loop_beats);
             let (start, end) = deck.bounds.unwrap_or((f64::NAN, f64::NAN));
@@ -802,6 +843,7 @@ mod tests {
             },
             grid: Some(Grid { bpm, first: 0.1 }),
             cues: [None; HOT_CUES],
+            loops: [None; LOOPS],
         }))
     }
 

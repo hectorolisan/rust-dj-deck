@@ -37,6 +37,7 @@ fn track(id: i64) -> Option<Arc<Track>> {
         },
         grid: Some(Grid { bpm: 128.0, first: 0.0 }),
         cues: [None; HOT_CUES],
+        loops: Default::default(),
     }))
 }
 
@@ -85,6 +86,12 @@ fn callback_does_not_allocate() {
         remote.send(Command::PlaySample(0));
         remote.send(Command::Crossfade(Crossfade::default()));
         remote.send(Command::SyncMode(SyncMode::Smart));
+        for d in 0..2 {
+            remote.deck(d, C::Quantize(1.0));
+            remote.deck(d, C::BeatJump(4.0));
+            remote.deck(d, C::SavedLoop(1));
+            remote.deck(d, C::Slice(2, 0.5, true));
+        }
         // The queue is short on purpose: a full one must not allocate either.
         let (queue, _reader) = rtrb::RingBuffer::new(1000);
         remote.send(Command::Record(Some(queue)));

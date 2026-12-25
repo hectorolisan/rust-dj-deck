@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 /// As many as the pads of the board.
 pub const HOT_CUES: usize = 4;
+/// Loops saved with each track.
+pub const LOOPS: usize = 4;
 pub const STEMS: usize = 4;
 
 /// Decoded sound, stereo.
@@ -18,6 +20,9 @@ impl Audio {
         self.frames.len() as f64 / f64::from(self.rate)
     }
 }
+
+/// Start and end of a loop.
+pub type Bounds = (f64, f64);
 
 /// Beats of a bar.
 pub const BAR: f64 = 4.0;
@@ -72,6 +77,7 @@ pub struct Track {
     pub audio: Audio,
     pub grid: Option<Grid>,
     pub cues: [Option<f64>; HOT_CUES],
+    pub loops: [Option<Bounds>; LOOPS],
 }
 
 /// Drums, bass, other and vocals, the order of the Demucs model. 16 bits: four float copies would not fit in memory.
@@ -186,6 +192,15 @@ struct Ramp {
     seconds: f64,
 }
 
+/// Piece that repeats while a pad is held. The track goes on underneath, up to `slip`.
+#[derive(Clone, Copy)]
+struct Slice {
+    slot: usize,
+    start: f64,
+    end: f64,
+    slip: f64,
+}
+
 pub struct Deck {
     out_rate: f64,
     pub track: Option<Arc<Track>>,
@@ -203,7 +218,11 @@ pub struct Deck {
     pub cue: f64,
     /// CUE or a hot cue is held on a stopped deck: where to go back on release.
     preview: Option<f64>,
-    pub bounds: Option<(f64, f64)>,
+    pub bounds: Option<Bounds>,
+    pub loops: [Option<Bounds>; LOOPS],
+    slice: Option<Slice>,
+    /// Beats that cues, loops and jumps are rounded to, 0 when they are not.
+    pub quantize: f64,
     pub looping: bool,
     pub loop_beats: f64,
     loop_in: Option<f64>,
@@ -233,6 +252,9 @@ impl Deck {
             cue: 0.0,
             preview: None,
             bounds: None,
+            loops: [None; LOOPS],
+            slice: None,
+            quantize: 0.0,
             looping: false,
             loop_beats: 4.0,
             loop_in: None,
@@ -247,6 +269,8 @@ impl Deck {
     pub fn load(&mut self, track: Option<Arc<Track>>) -> (Option<Arc<Track>>, Option<Arc<Stems>>) {
         self.grid = track.as_ref().and_then(|t| t.grid);
         self.cues = track.as_ref().map_or([None; HOT_CUES], |t| t.cues);
+        self.loops = track.as_ref().map_or([None; LOOPS], |t| t.loops);
+        self.slice = None;
         self.cue = self.grid.map_or(0.0, |g| g.first.max(0.0));
         self.pos = self.cue;
         self.playing = false;
@@ -276,6 +300,7 @@ impl Deck {
     }
 
     pub fn seek(&mut self, to: f64) {
+        self.slice = None;
         self.jump(to);
         // Out of the loop on purpose: it must not pull the track back.
         if self.bounds.is_some_and(|(a, b)| !(a..b).contains(&self.pos)) {
@@ -287,6 +312,7 @@ impl Deck {
         if self.track.is_none() {
             return;
         }
+        self.slice = None;
         // PLAY while CUE is held keeps the track going.
         if self.preview.take().is_none() {
             self.playing = !self.playing;
@@ -310,7 +336,7 @@ impl Deck {
 
     /// Plays at its tempo, with nobody holding it back.
     pub fn steady(&self) -> bool {
-        self.playing && self.preview.is_none() && self.ramp.is_none() && self.hand.is_none()
+        self.playing && self.slice.is_none() && self.preview.is_none() && self.ramp.is_none() && self.hand.is_none()
     }
 
     /// Speeds up or slows down until `seconds` are made up.
@@ -377,13 +403,106 @@ impl Deck {
         } else if self.track.is_none() {
         } else if let Some(at) = self.cues[slot] {
             if self.playing {
-                self.seek(at);
+                self.seek(at + self.late());
             } else {
                 self.preview(at);
             }
         } else {
-            self.cues[slot] = Some(self.pos);
+            self.cues[slot] = Some(self.snap(self.pos));
         }
+    }
+
+    /// The closest beat, or fraction of it, when it is quantized.
+    fn snap(&self, at: f64) -> f64 {
+        let Some(grid) = self.grid.filter(|_| self.quantize > 0.0) else {
+            return at;
+        };
+        let snapped = grid.first + (grid.beats_at(at) / self.quantize).round() * self.quantize * grid.beat();
+        if snapped < 0.0 { at } else { snapped }
+    }
+
+    /// How far from the beat the press came. A quantized jump keeps it, so the rhythm goes on.
+    fn late(&self) -> f64 {
+        self.pos - self.snap(self.pos)
+    }
+
+    /// Moves by whole beats, with the loop if there is one.
+    pub fn beat_jump(&mut self, beats: f64) {
+        let Some(grid) = self.grid.filter(|_| self.track.is_some()) else {
+            return;
+        };
+        let mut by = beats * grid.beat();
+        if self.looping
+            && let Some((start, end)) = &mut self.bounds
+        {
+            // The loop has to fit in the track.
+            if *start + by < 0.0 || *end + by > self.track.as_ref().map_or(0.0, |t| t.audio.seconds()) {
+                return;
+            }
+            *start += by;
+            *end += by;
+        } else if self.pos + by < 0.0 {
+            // To the start, on the beat.
+            by += (-(self.pos + by) / grid.beat()).ceil() * grid.beat();
+        }
+        self.jump(self.pos + by);
+    }
+
+    /// Repeats a beat of the bar that plays, or the first `beats` of it, while the pad is held.
+    pub fn slice(&mut self, slot: usize, beats: f64, down: bool) {
+        if !down {
+            if self.slice.is_some_and(|s| s.slot == slot) {
+                self.end_slice();
+            }
+            return;
+        }
+        let Some(grid) = self.grid.filter(|_| self.playing) else {
+            return;
+        };
+        let slip = self.slice.map_or(self.pos, |s| s.slip);
+        let at = grid.beats_at(slip);
+        let bar = (at / BAR).floor() * BAR;
+        let start = grid.first + (bar + slot as f64) * grid.beat();
+        let slice = Slice {
+            slot,
+            start,
+            end: start + beats * grid.beat(),
+            slip,
+        };
+        self.jump(start + at.rem_euclid(beats) * grid.beat());
+        self.slice = Some(slice);
+    }
+
+    /// Slot of the slice that sounds.
+    pub fn slicing(&self) -> Option<usize> {
+        self.slice.map(|s| s.slot)
+    }
+
+    fn end_slice(&mut self) {
+        if let Some(slice) = self.slice.take() {
+            self.jump(slice.slip);
+            if self.looping {
+                self.wrap();
+            }
+        }
+    }
+
+    /// Goes to a saved loop, or out of it. An empty slot keeps the loop that plays, or a new one.
+    pub fn saved_loop(&mut self, slot: usize) {
+        self.slice = None;
+        let Some((start, end)) = self.loops[slot] else {
+            if !self.looping {
+                self.toggle_loop();
+            }
+            self.loops[slot] = self.bounds.filter(|_| self.looping);
+            return;
+        };
+        if self.looping && self.bounds == Some((start, end)) {
+            self.looping = false;
+            return;
+        }
+        self.jump(start + if self.playing { self.late() } else { 0.0 });
+        self.set_loop(start, end);
     }
 
     fn set_loop(&mut self, start: f64, end: f64) {
@@ -428,13 +547,14 @@ impl Deck {
     }
 
     pub fn loop_in(&mut self) {
-        self.loop_in = self.track.is_some().then_some(self.pos);
+        self.loop_in = self.track.is_some().then_some(self.snap(self.pos));
         self.looping = false;
     }
 
     pub fn loop_out(&mut self) {
-        if let Some(start) = self.loop_in.filter(|s| self.pos - s > 0.02) {
-            self.set_loop(start, self.pos);
+        let end = self.snap(self.pos);
+        if let Some(start) = self.loop_in.filter(|s| end - s > 0.02) {
+            self.set_loop(start, end);
         }
     }
 
@@ -494,7 +614,13 @@ impl Deck {
                 self.playing = false;
             }
         }
-        if self.looping && self.hand.is_none() && self.bounds.is_some_and(|(_, end)| before < end) {
+        if let Some(slice) = &mut self.slice {
+            slice.slip += self.speed * dt;
+            let Slice { start, end, .. } = *slice;
+            if self.pos >= end && self.hand.is_none() {
+                self.jump(start + (self.pos - start) % (end - start));
+            }
+        } else if self.looping && self.hand.is_none() && self.bounds.is_some_and(|(_, end)| before < end) {
             self.wrap();
         }
         self.fade.0 += self.speed * dt;
@@ -566,6 +692,7 @@ mod tests {
             },
             grid: Some(Grid { bpm: 120.0, first: 0.0 }),
             cues: [None; HOT_CUES],
+            loops: [None; LOOPS],
         })));
         deck
     }
@@ -574,6 +701,85 @@ mod tests {
         for _ in 0..(seconds * f64::from(RATE)) as usize {
             deck.run(None);
         }
+    }
+
+    #[test]
+    fn quantize_rounds_to_the_beat() {
+        let mut d = deck(20);
+        d.play_pause();
+        d.quantize = 1.0;
+        // A cue pressed late is put on the beat, and jumping to it keeps the rhythm.
+        d.seek(2.1);
+        d.hot_cue(0, true);
+        assert_eq!(d.cues[0], Some(2.0));
+        d.seek(6.4);
+        d.hot_cue(0, true);
+        assert!((d.pos - 1.9).abs() < 1e-9);
+        d.loop_in();
+        run(&mut d, 1.0);
+        d.loop_out();
+        assert_eq!(d.bounds, Some((2.0, 3.0)));
+        d.quantize = 0.0;
+        d.seek(7.13);
+        d.hot_cue(1, true);
+        assert_eq!(d.cues[1], Some(7.13));
+    }
+
+    #[test]
+    fn beat_jump_stays_on_the_beat() {
+        let mut d = deck(20);
+        d.seek(1.2);
+        d.beat_jump(4.0);
+        assert!((d.pos - 3.2).abs() < 1e-9);
+        d.beat_jump(-8.0);
+        assert!((d.pos - 0.2).abs() < 1e-9);
+        // The loop goes with it, if it fits.
+        d.toggle_loop();
+        d.beat_jump(16.0);
+        assert!((d.pos - 8.2).abs() < 1e-9 && d.looping);
+        assert_eq!(d.bounds, Some((8.0, 10.0)));
+        d.beat_jump(32.0);
+        assert_eq!(d.bounds, Some((8.0, 10.0)));
+    }
+
+    #[test]
+    fn slicer_repeats_and_the_track_goes_on() {
+        let mut d = deck(20);
+        d.play_pause();
+        run(&mut d, 0.2);
+        // In the second bar.
+        d.seek(3.1);
+        d.slice(3, 1.0, true);
+        assert_eq!(d.slicing(), Some(3));
+        assert!((d.pos - 3.6).abs() < 1e-9);
+        for _ in 0..30 {
+            run(&mut d, 0.1);
+            assert!((3.5..4.01).contains(&d.pos), "{}", d.pos);
+        }
+        d.slice(0, 0.5, true);
+        assert_eq!(d.slice.unwrap().start, 6.0);
+        // Letting go of the first pad does not stop the second one.
+        d.slice(3, 1.0, false);
+        assert_eq!(d.slicing(), Some(0));
+        d.slice(0, 0.5, false);
+        assert!((d.pos - 6.1).abs() < 1e-3, "{}", d.pos);
+    }
+
+    #[test]
+    fn loops_are_saved_and_recalled() {
+        let mut d = deck(20);
+        d.play_pause();
+        d.seek(4.0);
+        d.saved_loop(2);
+        assert_eq!((d.loops[2], d.looping), (Some((4.0, 6.0)), true));
+        // The same pad lets it go.
+        d.saved_loop(2);
+        assert!(!d.looping);
+        d.seek(12.0);
+        d.saved_loop(2);
+        assert!(d.looping && (d.pos - 4.0).abs() < 1e-9);
+        run(&mut d, 5.0);
+        assert!((4.0..6.01).contains(&d.pos));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! The low nibble of the status byte tells the part of the board: 0 the shared controls, 1 and 2 the decks, 3 to 5 the
 //! same with SHIFT held, 6 and 7 the pads. Knobs and faders send 14 bits: the low half comes 0x20 controls above.
 
-use super::{Event, PadMode, Panel};
+use super::{Bank, Event, FAR, JUMPS, PadMode, Panel};
 use crate::deck::STEMS;
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, DeckState, State};
@@ -105,6 +105,10 @@ impl Mapper {
         let part = usize::from(status & 0x0F);
         let down = status & 0xF0 == 0x90 && value > 0;
         if let Some((d, mode)) = pad_mode(part, number).filter(|_| down) {
+            // Pressed again, HOT CUE goes through its own modes.
+            if mode == PadMode::HotCue && part < 3 && panel.pads(d) == Some(mode) {
+                panel.set_bank(d, Bank::ALL[(panel.bank(d) as usize + 1) % Bank::ALL.len()]);
+            }
             panel.set_pads(d, Some(mode));
         }
         match status & 0xF0 {
@@ -112,7 +116,7 @@ impl Mapper {
                 0 | 3 => self.shared_button(part == 3, number, down, act),
                 1 | 2 => self.deck_button(part - 1, false, number, down, state, act),
                 4 | 5 => self.deck_button(part - 4, true, number, down, state, act),
-                6 | 7 => pad(part - 6, number, down, state, act),
+                6 | 7 => pad(part - 6, number, down, state, panel, act),
                 _ => {}
             },
             0xB0 => match (part, number) {
@@ -280,7 +284,12 @@ impl Mapper {
             light(0x91 + n, 0x1F, faster);
             for (pad, &stem) in PAD_STEMS.iter().enumerate() {
                 let modes = [
-                    deck.cue(pad).is_some(),
+                    match panel.bank(d) {
+                        Bank::Cues => deck.cue(pad).is_some(),
+                        Bank::Jump => deck.grid().is_some(),
+                        Bank::Slicer => deck.slice() == Some(pad),
+                        Bank::Loops => deck.saved_loop(pad).is_some(),
+                    },
                     deck.has_stems.get() && !deck.muted[stem].get(),
                     if pad < FX {
                         deck.fx[pad].get()
@@ -313,7 +322,7 @@ fn pad_mode(part: usize, number: u8) -> Option<(usize, PadMode)> {
     Some((d, *PadMode::ALL.get(usize::from(mode))?))
 }
 
-fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Action)) {
+fn pad(d: usize, number: u8, down: bool, state: &State, panel: &Panel, mut act: impl FnMut(Action)) {
     let deck = &state.decks[d];
     let (mode, shift, pad) = (number >> 4, number & 8 != 0, usize::from(number & 7));
     if pad > 3 {
@@ -321,6 +330,15 @@ fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Acti
     }
     let mut send = |c| act(Action::Engine(Command::Deck(d, c)));
     match (mode, shift) {
+        // A slice ends with its pad, even if the mode changed.
+        (0, _) if !down && deck.slice() == Some(pad) => send(C::Slice(pad, 0.0, false)),
+        (0, _) if panel.bank(d) != Bank::Cues => match panel.bank(d) {
+            Bank::Slicer => send(C::Slice(pad, if shift { 0.5 } else { 1.0 }, down)),
+            _ if !down => {}
+            Bank::Jump => send(C::BeatJump(JUMPS[pad] * if shift { FAR } else { 1.0 })),
+            _ if shift => send(C::ClearLoop(pad)),
+            _ => send(C::SavedLoop(pad)),
+        },
         (0, false) => send(C::HotCue(pad, down)),
         (0, true) if down => send(C::ClearCue(pad)),
         // SHIFT was pressed while the pad was held.
@@ -399,6 +417,7 @@ mod tests {
                     },
                     grid: Some(Grid { bpm: 120.0, first: 0.0 }),
                     cues: [None; HOT_CUES],
+                    loops: Default::default(),
                 };
                 remote.deck(d, C::Load(Some(Arc::new(track))));
             }
@@ -495,6 +514,39 @@ mod tests {
         assert_eq!(b.deck(0).tempo.get(), 1.0);
         b.knob(0xB1, 0x08, 7_000);
         assert!(b.deck(0).tempo.get() < 1.0);
+    }
+
+    #[test]
+    fn hot_cue_goes_through_its_modes() {
+        let mut b = Board::new();
+        b.press(0x91, 0x0F);
+        assert_eq!(b.panel.bank(0), Bank::Cues);
+        b.press(0x91, 0x0F);
+        assert_eq!((b.panel.bank(0), b.panel.bank(1)), (Bank::Jump, Bank::Cues));
+        b.press(0x96, 0x03);
+        assert!((b.deck(0).position.get() - 2.0).abs() < 1e-6 && b.lit(0x96, 0x03));
+        // SHIFT jumps further.
+        b.press(0x96, 0x0A);
+        assert!((b.deck(0).position.get() - 6.0).abs() < 1e-6);
+        b.press(0x91, 0x0F);
+        b.press(0x91, 0x07);
+        b.send([0x96, 0x01, 0x7F]);
+        b.run(200);
+        assert!(b.lit(0x96, 0x01) && (6.4..7.1).contains(&b.deck(0).position.get()));
+        // The pad still ends its slice after the mode changes.
+        b.press(0x91, 0x0F);
+        b.send([0x96, 0x01, 0]);
+        assert!(b.deck(0).slice().is_none() && b.deck(0).position.get() > 7.9);
+        b.press(0x96, 0x02);
+        assert!(b.deck(0).looping.get() && b.lit(0x96, 0x02));
+        b.press(0x96, 0x0A);
+        assert_eq!(b.deck(0).saved_loop(2), None);
+        // Other modes of the pads come back to the same one.
+        b.press(0x91, 0x10);
+        b.press(0x91, 0x0F);
+        assert_eq!(b.panel.bank(0), Bank::Loops);
+        b.press(0x91, 0x0F);
+        assert_eq!(b.panel.bank(0), Bank::Cues);
     }
 
     #[test]
