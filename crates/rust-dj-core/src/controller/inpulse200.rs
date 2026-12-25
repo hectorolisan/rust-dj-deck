@@ -396,6 +396,8 @@ mod tests {
                 at: Instant::now(),
                 events: vec![],
             };
+            // Up is faster in these tests, which reads better.
+            board.panel.set_tempo_reverse(false);
             board.run(1);
             board
         }
@@ -504,6 +506,7 @@ mod tests {
 
     #[test]
     fn tempo_fader_can_be_reversed() {
+        assert!(Panel::default().tempo(0.0) > 1.0);
         let mut b = Board::new();
         b.knob(0xB1, 0x08, 16_383);
         b.run(20);

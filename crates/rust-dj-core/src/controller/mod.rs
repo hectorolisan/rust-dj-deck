@@ -39,13 +39,13 @@ pub struct Panel {
     assist: AtomicBool,
 }
 
-pub const TEMPO_RANGES: [u32; 3] = [8, 16, 50];
+pub const TEMPO_RANGES: [u32; 4] = [8, 16, 25, 50];
 
 impl Default for Panel {
     fn default() -> Self {
         Self {
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
-            tempo_reverse: AtomicBool::new(false),
+            tempo_reverse: AtomicBool::new(true),
             assist: AtomicBool::new(false),
         }
     }
