@@ -57,6 +57,9 @@ beats), **Extended** (higher, with a smaller library) or **Vertical** (at both s
 **KEY**, under the tempo fader, locks the key: the tempo no longer changes the pitch, except while you scratch or brake. Right click moves the
 key by semitones, or to one that mixes with the other deck.
 
+**On screen**, in the settings, chooses which rows of the decks, modes of the pads and views of the waveforms are there. At first only the hot cues,
+the loop buttons and the horizontal waveforms: turn on there jump, slicer, loops, flip, quantize and the other views. HOT CUE skips the modes that are off.
+
 **Flip** records your jumps, loops and slices of a track and makes them again, to play your own edit of it. It is saved with the track.
 
 **Video**: with [ffmpeg](https://ffmpeg.org) installed and in the `PATH`, the library also takes MP4, MKV, MOV, WebM and AVI. A video with the

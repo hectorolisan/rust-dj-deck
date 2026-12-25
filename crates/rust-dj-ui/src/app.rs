@@ -3,13 +3,15 @@ use crate::i18n::{self, t};
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mapping_view;
 use crate::mixer_view::{self, SampleAction};
+use crate::settings::Shown;
 use crate::theme::Palette;
 use crate::video_view::VideoView;
 use crate::wave::{self, View};
 use crate::widgets::{self, Icon, card};
 use crate::{credit, files, settings, theme};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
-use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
+use rust_dj_core::controller::{Bank, Controller, Event, Panel, TEMPO_RANGES};
+use rust_dj_core::deck::FlipMode;
 use rust_dj_core::decode;
 use rust_dj_core::engine::{Command, Crossfade, DECKS, DeckCommand, Remote, SAMPLES};
 use rust_dj_core::jobs::Jobs;
@@ -48,6 +50,7 @@ pub struct App {
     events: Receiver<Event>,
     decks: [DeckView; DECKS],
     view: View,
+    shown: Shown,
     menu_width: f32,
     video: VideoView,
     /// Seconds that the waveforms show.
@@ -176,6 +179,7 @@ impl App {
             events,
             decks: Default::default(),
             view,
+            shown: Shown::default(),
             menu_width: 0.0,
             video: Default::default(),
             reach,
@@ -185,6 +189,7 @@ impl App {
             expanded: false,
             toast: None,
         };
+        app.show(Shown::parse(&app.library.setting("shown")));
         for i in 0..SAMPLES {
             match app.library.saved(&format!("sample.{i}")) {
                 Some(path) if !path.is_empty() => app.load_sample(i, path),
@@ -454,7 +459,26 @@ impl App {
                 }
                 let edge = ui.max_rect().right();
                 let mut open = self.settings_open;
-                drop_panel(&button, p, edge, settings::WIDTH, &mut open, |ui| self.settings(ui, p));
+                // Side by side when they do not fit one over the other.
+                let low = ui.ctx().content_rect().height() < 880.0;
+                let width = if low {
+                    2.0 * settings::WIDTH + 16.0
+                } else {
+                    settings::WIDTH
+                };
+                drop_panel(&button, p, edge, width, &mut open, |ui| {
+                    if low {
+                        ui.spacing_mut().item_spacing.x = 16.0;
+                        ui.columns_const(|[left, right]| {
+                            self.deck_settings(left, p);
+                            self.mix_settings(right, p);
+                        });
+                    } else {
+                        self.deck_settings(ui, p);
+                        self.mix_settings(ui, p);
+                    }
+                    credit::show(ui, p);
+                });
                 self.settings_open = open;
                 let button = widgets::menu(ui, Icon::Midi, "MIDI", self.midi_open);
                 if button.clicked() {
@@ -499,7 +523,24 @@ impl App {
         });
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// Shows and hides parts of the decks. What cannot be seen is off.
+    fn show(&mut self, shown: Shown) {
+        for (bank, on) in Bank::ALL[1..].iter().zip(shown.modes) {
+            self.panel.turn_bank(*bank, on);
+        }
+        if !shown.quantize {
+            for d in 0..DECKS {
+                self.remote.deck(d, DeckCommand::Quantize(0.0));
+            }
+        }
+        if !shown.views[self.view as usize] {
+            let first = shown.views.iter().position(|on| *on).unwrap_or(0);
+            self.view = View::ALL[first];
+        }
+        self.shown = shown;
+    }
+
+    fn deck_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
         settings::section(
             ui,
             p,
@@ -559,6 +600,24 @@ impl App {
         settings::section(
             ui,
             p,
+            t("On screen", "En pantalla"),
+            t("What the decks show", "Lo que muestran los decks"),
+            |ui| {
+                let mut shown = self.shown;
+                settings::shown(ui, p, &mut shown);
+                if shown != self.shown {
+                    self.show(shown);
+                    let saved = self.library.set_setting("shown", &shown.text());
+                    self.check(saved);
+                }
+            },
+        );
+    }
+
+    fn mix_settings(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        settings::section(
+            ui,
+            p,
             "Crossfader",
             match self.remote.state.crossfade() {
                 Crossfade { power: true, .. } => t("One gives way to the other", "Uno deja paso al otro"),
@@ -601,7 +660,6 @@ impl App {
                 self.check(saved);
             }
         });
-        credit::show(ui, p);
     }
 
     /// Waveform of a deck. Returns whether the library changed.
@@ -621,7 +679,7 @@ impl App {
         let (rect, drag) = wave::scrolling(ui, p, &scroll, size, shape, &mut self.reach);
         if d == 0 {
             let mut chosen = self.view;
-            wave::view_menu(ui, p, rect, &mut chosen);
+            wave::view_menu(ui, p, rect, self.shown.views, &mut chosen);
             self.view = chosen;
         }
         let Some(drag) = drag else {
@@ -677,7 +735,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(side);
                         let other = self.decks[1 - d].key(&remote.state.decks[1 - d]);
-                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel, other));
+                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel, &self.shown, other));
                     });
                 });
                 if d == 0 && upright {
@@ -751,6 +809,10 @@ impl eframe::App for App {
         let (library, revision) = (self.library.clone(), self.jobs.revision());
         for d in 0..DECKS {
             let state = &self.remote.state.decks[d];
+            // A track may start its flip when it loads.
+            if state.flip_mode() != FlipMode::Off && !self.panel.has_bank(Bank::Flip) {
+                self.remote.deck(d, DeckCommand::FlipStop);
+            }
             let updated = self.decks[d].update(state, &library, revision);
             self.check(updated);
         }

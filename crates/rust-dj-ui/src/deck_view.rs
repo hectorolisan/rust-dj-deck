@@ -1,6 +1,7 @@
 //! Panel of one deck.
 
 use crate::i18n::t;
+use crate::settings::Shown;
 use crate::theme::{self, Palette};
 use crate::wave::{self, CUE_COLORS};
 use crate::widgets::{self, Pad};
@@ -299,6 +300,7 @@ impl DeckView {
     }
 
     /// Returns whether the library changed.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -306,6 +308,7 @@ impl DeckView {
         deck: usize,
         jobs: &Arc<Jobs>,
         panel: &Panel,
+        shown: &Shown,
         other: Option<Key>,
     ) -> rust_dj_core::Result<bool> {
         let remote = &*jobs.remote;
@@ -332,12 +335,21 @@ impl DeckView {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - TEMPO - GAP);
                 transport(ui, p, remote, deck, color);
-                loops(ui, p, state, &send);
-                banks(ui, p, state, panel, deck, &send);
+                let modes = shown.pads && shown.modes.contains(&true);
+                let height = row_height(shown.loops, shown.pads, modes || shown.quantize);
+                if shown.loops {
+                    loops(ui, p, state, height, &send);
+                }
+                if modes || shown.quantize {
+                    banks(ui, p, state, panel, deck, modes, shown.quantize, &send);
+                }
+                if !shown.pads {
+                    return;
+                }
                 let rows = [
-                    (PadMode::HotCue, bank(ui, p, state, panel.bank(deck), &send)),
-                    (PadMode::Stems, stems(ui, p, state, jobs, &send)),
-                    (PadMode::Fx, effects(ui, p, state, &send)),
+                    (PadMode::HotCue, bank(ui, p, state, panel.bank(deck), height, &send)),
+                    (PadMode::Stems, stems(ui, p, state, jobs, height, &send)),
+                    (PadMode::Fx, effects(ui, p, state, height, &send)),
                 ];
                 for (mode, row) in rows {
                     if panel.pads(deck) == Some(mode) {
@@ -484,9 +496,9 @@ fn transport(ui: &mut egui::Ui, p: &Palette, remote: &Remote, deck: usize, color
     });
 }
 
-fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
+fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, height: f32, send: &impl Fn(C)) {
     ui.horizontal(|ui| {
-        let size = cell(ui, 5, ROW);
+        let size = cell(ui, 5, height);
         let color = p.tint("green");
         let beats = state.loop_beats.get();
         let length = format!(
@@ -509,11 +521,27 @@ fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     });
 }
 
+/// The rows that are shown share the room of the others, up to a point.
+fn row_height(loops: bool, pads: bool, banks: bool) -> f32 {
+    let rows = f32::from(u8::from(loops) + 3 * u8::from(pads)).max(1.0);
+    let banks = if banks { BANKS + GAP } else { 0.0 };
+    ((ROWS - TRANSPORT - banks) / rows - GAP).min(ROW * 1.7)
+}
+
 /// What the first row of pads does, and what the beats are rounded to.
-fn banks(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, deck: usize, send: &impl Fn(C)) {
+#[allow(clippy::too_many_arguments)]
+fn banks(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &DeckState,
+    panel: &Panel,
+    deck: usize,
+    modes: bool,
+    quantize: bool,
+    send: &impl Fn(C),
+) {
     const QUANTIZE: f32 = 46.0;
     ui.horizontal(|ui| {
-        let mut bank = panel.bank(deck);
         let options = [
             (Bank::Cues, "Cues"),
             (Bank::Jump, t("Jump", "Saltos")),
@@ -521,9 +549,16 @@ fn banks(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, deck:
             (Bank::Loops, "Loops"),
             (Bank::Flip, "Flip"),
         ];
-        let width = ui.available_width() - QUANTIZE - GAP;
-        widgets::segments(ui, p, &format!("bank {deck}"), &options, &mut bank, width);
-        panel.set_bank(deck, bank);
+        if modes {
+            let mut bank = panel.bank(deck);
+            let on: Vec<_> = options.into_iter().filter(|(b, _)| panel.has_bank(*b)).collect();
+            let width = ui.available_width() - if quantize { QUANTIZE + GAP } else { 0.0 };
+            widgets::segments(ui, p, &format!("bank {deck}"), &on, &mut bank, width);
+            panel.set_bank(deck, bank);
+        }
+        if !quantize {
+            return;
+        }
         let beats = state.quantize.get();
         let text = if beats > 0.0 {
             format!("Q {}", widgets::beats(beats))
@@ -553,12 +588,12 @@ fn banks(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, deck:
     });
 }
 
-fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, send: &impl Fn(C)) -> Rect {
+fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, height: f32, send: &impl Fn(C)) -> Rect {
     if bank == Bank::Cues {
-        return hot_cues(ui, p, state, send);
+        return hot_cues(ui, p, state, height, send);
     }
     ui.horizontal(|ui| {
-        let size = cell(ui, LOOPS, ROW);
+        let size = cell(ui, LOOPS, height);
         let ready = state.grid().is_some();
         for (i, jump) in JUMPS.into_iter().enumerate() {
             let slot = (i + 1).to_string();
@@ -666,9 +701,9 @@ fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, send: &im
     .rect
 }
 
-fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) -> Rect {
+fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, height: f32, send: &impl Fn(C)) -> Rect {
     ui.horizontal(|ui| {
-        let size = cell(ui, HOT_CUES, ROW);
+        let size = cell(ui, HOT_CUES, height);
         for (i, color) in CUE_COLORS.iter().enumerate() {
             let set = state.cue(i).is_some();
             let text = (i + 1).to_string();
@@ -690,7 +725,7 @@ fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)
 }
 
 /// Without stems any of the pads makes them, and the row fills up as they come.
-fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &impl Fn(C)) -> Rect {
+fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, height: f32, send: &impl Fn(C)) -> Rect {
     let ready = state.has_stems.get();
     let track = state.track();
     let progress = track.filter(|_| !ready).and_then(|id| jobs.separating(id));
@@ -719,7 +754,7 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &
         ),
     };
     ui.horizontal(|ui| {
-        let size = cell(ui, STEMS, ROW);
+        let size = cell(ui, STEMS, height);
         for (i, stem) in PAD_STEMS.into_iter().enumerate() {
             let muted = state.muted[stem].get();
             let color = p.tint(STEM_COLORS[stem]);
@@ -741,9 +776,9 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &
     .rect
 }
 
-fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) -> Rect {
+fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, height: f32, send: &impl Fn(C)) -> Rect {
     ui.horizontal(|ui| {
-        let size = cell(ui, FX_NAMES.len() + 1, ROW);
+        let size = cell(ui, FX_NAMES.len() + 1, height);
         for (i, name) in FX_NAMES.iter().enumerate() {
             let on = state.fx[i].get();
             if Pad::new(name, p.tint("indigo"), on).show(ui, size).clicked() {
@@ -845,6 +880,17 @@ pub fn parse_motor(text: &str) -> Option<Motor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_fill_the_deck() {
+        assert_eq!(row_height(true, true, true), ROW);
+        for (loops, pads, banks) in [(false, true, true), (true, true, false), (false, true, false)] {
+            let rows = if loops { 4.0 } else { 3.0 };
+            let used = TRANSPORT + rows * (row_height(loops, pads, banks) + GAP);
+            let used = used + if banks { BANKS + GAP } else { 0.0 };
+            assert!(row_height(loops, pads, banks) > ROW && (used - ROWS).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn shown_position_is_smooth_and_exact() {

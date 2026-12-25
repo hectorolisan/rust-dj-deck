@@ -107,7 +107,7 @@ impl Mapper {
         if let Some((d, mode)) = pad_mode(part, number).filter(|_| down) {
             // Pressed again, HOT CUE goes through its own modes.
             if mode == PadMode::HotCue && part < 3 && panel.pads(d) == Some(mode) {
-                panel.set_bank(d, Bank::ALL[(panel.bank(d) as usize + 1) % Bank::ALL.len()]);
+                panel.next_bank(d);
             }
             panel.set_pads(d, Some(mode));
         }
@@ -571,6 +571,27 @@ mod tests {
         assert!(!b.lit(0x96, 0x01) && !b.lit(0x96, 0x03));
         b.press(0x91, 0x0F);
         assert_eq!(b.panel.bank(0), Bank::Cues);
+    }
+
+    #[test]
+    fn hot_cue_skips_the_modes_that_are_off() {
+        let mut b = Board::new();
+        b.panel.set_bank(0, Bank::Slicer);
+        for bank in [Bank::Jump, Bank::Slicer, Bank::Flip, Bank::Cues] {
+            b.panel.turn_bank(bank, false);
+        }
+        assert!(b.panel.bank(0) == Bank::Cues && b.panel.has_bank(Bank::Cues));
+        b.press(0x91, 0x0F);
+        for bank in [Bank::Loops, Bank::Cues, Bank::Loops] {
+            b.press(0x91, 0x0F);
+            assert_eq!(b.panel.bank(0), bank);
+        }
+        b.panel.turn_bank(Bank::Loops, false);
+        b.press(0x91, 0x0F);
+        assert_eq!(b.panel.bank(0), Bank::Cues);
+        b.panel.turn_bank(Bank::Flip, true);
+        b.press(0x91, 0x0F);
+        assert_eq!(b.panel.bank(0), Bank::Flip);
     }
 
     #[test]
