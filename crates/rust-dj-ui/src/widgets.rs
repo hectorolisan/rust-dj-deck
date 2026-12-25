@@ -237,6 +237,7 @@ pub fn headphones(ui: &egui::Ui, center: Pos2, color: Color32) {
 /// Icons of the menu, painted: the fonts do not have them.
 #[derive(Clone, Copy)]
 pub enum Icon {
+    Record,
     Assistant,
     Library,
     Settings,
@@ -249,6 +250,9 @@ impl Icon {
         let stroke = Stroke::new(1.5, color);
         let at = |x: f32, y: f32| center + vec2(x, y);
         match self {
+            Self::Record => {
+                painter.circle_filled(center, 4.5, theme::palette(painter.ctx().theme()).tint("red"));
+            }
             // A big and a small spark.
             Self::Assistant => {
                 for (middle, size) in [(at(-1.0, 1.0), 5.5), (at(4.5, -4.5), 2.5)] {

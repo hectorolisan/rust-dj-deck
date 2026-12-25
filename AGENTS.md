@@ -48,6 +48,8 @@ commands through `Remote` and read the same state, so neither talks to the other
   downloaded on first use from a pinned revision and checked by SHA-256. `separate` does the overlap-add and takes the model as a closure, so tests need no
   model. `Cache` keeps 4 WAVs per track in `<data>/stems`, named by the hash of its path.
 - `library.rs`: SQLite in the data dir (`dev.hectorolisan.rust-dj-deck`), also the settings (`setting`/`set_setting`).
+- `recorder.rs`: the callback pushes the limited master to an `rtrb` queue (`Command::Record`) and a thread writes the WAV. Its header is rewritten every second, so a set
+  survives a crash.
 - `sounds.rs`: the default sounds of the sampler, synthesized. A pad gets its own only while its `sample.N` setting was never saved: an empty one means that the user
   removed it.
 - UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
@@ -56,6 +58,6 @@ commands through `Remote` and read the same state, so neither talks to the other
 ## Conventions
 
 - Conventional Commits, English, lowercase, no body.
-- Commits go straight to `main` for now, one per feature.
+- Features go in a `feat/<slug>` branch with a pull request, squashed into `main` when CI passes. Everything else goes straight to `main`.
 - Every feature ships with unit tests of its logic.
 - Comments in English, only when needed.

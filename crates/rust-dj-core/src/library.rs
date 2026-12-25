@@ -247,6 +247,12 @@ impl Library {
         Ok(())
     }
 
+    /// Local date and time, for the name of a file.
+    pub fn now(&self) -> Result<String> {
+        let sql = "SELECT strftime('%Y-%m-%d %H.%M', 'now', 'localtime')";
+        Ok(self.db().query_row(sql, [], |r| r.get(0))?)
+    }
+
     /// Empty when it was never set.
     pub fn setting(&self, key: &str) -> String {
         self.saved(key).unwrap_or_default()
@@ -369,6 +375,7 @@ mod tests {
     fn settings_default_to_empty() {
         let l = library();
         assert_eq!(l.setting("theme"), "");
+        assert_eq!(l.now().unwrap().len(), "2026-01-31 23.59".len());
         assert_eq!(l.saved("theme"), None);
         l.set_setting("theme", "").unwrap();
         assert_eq!(l.saved("theme"), Some(String::new()));
