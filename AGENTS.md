@@ -18,7 +18,7 @@ and Spanish; code, docs and commits in English. MIT license: Mixxx is GPL, so ta
 
 On Windows build from PowerShell: Git Bash's `/usr/bin/link` shadows MSVC `link.exe`.
 
-CI: `.github/workflows/ci.yml` runs fmt, clippy and tests on Ubuntu, Windows and macOS on push to `main` and PRs. Actions are
+CI: `.github/workflows/ci.yml` runs fmt, clippy and tests on Ubuntu, Windows and macOS on push to `main` and PRs. On macOS it also builds the release binary. Actions are
 pinned to commit SHAs with a version comment. No Dependabot: dependencies are updated by hand.
 
 Release: set the version in `Cargo.toml`, wait for CI on `main` and push a `v*` tag. `.github/workflows/release.yml` makes a draft, builds

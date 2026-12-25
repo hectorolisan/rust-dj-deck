@@ -12,11 +12,11 @@ env:
   GH_REPO: ${{ github.repository }}
 
 jobs:
-  # A draft until the three binaries are in.
+  # A draft until the three binaries are in. A failed release leaves its draft: use it again.
   create:
     runs-on: ubuntu-latest
     steps:
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+      - run: gh release view "$GITHUB_REF_NAME" || gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
 
   build:
     needs: create
