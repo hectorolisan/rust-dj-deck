@@ -9,6 +9,7 @@ pub mod engine;
 pub mod jobs;
 pub mod library;
 pub mod output;
+pub mod recorder;
 pub mod sounds;
 pub mod stems;
 

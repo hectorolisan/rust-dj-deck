@@ -84,6 +84,9 @@ fn callback_does_not_allocate() {
         remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
         remote.send(Command::PlaySample(0));
         remote.send(Command::Crossfade(Crossfade::default()));
+        // The queue is short on purpose: a full one must not allocate either.
+        let (queue, _reader) = rtrb::RingBuffer::new(1000);
+        remote.send(Command::Record(Some(queue)));
         COUNT.set(Some(0));
         for _ in 0..20 {
             engine.process(&mut out, 4);

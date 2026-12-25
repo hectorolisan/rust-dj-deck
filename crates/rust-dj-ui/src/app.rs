@@ -12,6 +12,7 @@ use rust_dj_core::engine::{Command, Crossfade, DECKS, DeckCommand, Remote, SAMPL
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
+use rust_dj_core::recorder::Recorder;
 use rust_dj_core::sounds;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,6 +43,7 @@ pub struct App {
     decks: [DeckView; DECKS],
     browser: LibraryView,
     samples: [String; SAMPLES],
+    recorder: Option<Recorder>,
     /// The library takes the place of the decks.
     expanded: bool,
     toast: Option<(String, Instant)>,
@@ -52,6 +54,11 @@ fn data_dir() -> PathBuf {
         directories::ProjectDirs::from("dev", "hectorolisan", "rust-dj-deck")
             .map_or_else(std::env::temp_dir, |d| d.data_dir().to_path_buf())
     })
+}
+
+/// As a clock.
+fn elapsed(seconds: u64) -> String {
+    format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
 /// Name on the pad of a sample.
@@ -111,6 +118,7 @@ impl App {
             decks: Default::default(),
             browser: LibraryView::new(),
             samples: Default::default(),
+            recorder: None,
             expanded: false,
             toast: None,
         };
@@ -167,6 +175,75 @@ impl App {
         };
         let saved = self.library.set_setting(&format!("sample.{i}"), &path);
         self.check(saved);
+    }
+
+    /// Where the sets go: the music folder of the user unless they chose another.
+    fn recordings(&self) -> PathBuf {
+        let chosen = self.library.setting("recordings");
+        if !chosen.is_empty() {
+            return chosen.into();
+        }
+        let music = directories::UserDirs::new().and_then(|d| d.audio_dir().map(Path::to_owned));
+        music.unwrap_or_else(data_dir).join("Rust DJ Deck")
+    }
+
+    fn record(&mut self) {
+        if let Some(recorder) = self.recorder.take() {
+            let name = recorder
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            drop(recorder);
+            let text = if self.remote.state.record_gap.get() {
+                t(
+                    "Saved, but the disk was slow and some sound is missing",
+                    "Guardado, pero el disco iba lento y falta algo de sonido",
+                )
+            } else {
+                t("Set saved", "Set guardado")
+            };
+            self.toast = Some((format!("{text}: {name}"), Instant::now()));
+            return;
+        }
+        let folder = self.recordings();
+        let started = self
+            .library
+            .now()
+            .and_then(|name| Recorder::start(self.remote.clone(), &folder, &name));
+        self.recorder = self.check(started);
+    }
+
+    fn record_button(&mut self, ui: &mut egui::Ui) {
+        let text = self
+            .recorder
+            .as_ref()
+            .map_or_else(|| t("Record", "Grabar").to_owned(), |r| elapsed(r.seconds()));
+        let button = widgets::menu(ui, Icon::Record, &text, self.recorder.is_some());
+        let help = t(
+            "Saves the mix to a WAV file. Right click: the folder",
+            "Guarda la mezcla en un archivo WAV. Clic derecho: la carpeta",
+        );
+        let button = button.on_hover_text(help);
+        if button.clicked() {
+            self.record();
+        }
+        button.context_menu(|ui| {
+            if ui.button(t("Show the recordings", "Mostrar las grabaciones")).clicked() {
+                let folder = self.recordings();
+                let shown = std::fs::create_dir_all(&folder)
+                    .map_err(Into::into)
+                    .and_then(|()| files::open(&folder));
+                self.check(shown);
+            }
+            if ui.button(t("Change the folder", "Cambiar la carpeta")).clicked()
+                && let Some(folder) = rfd::FileDialog::new().pick_folder()
+            {
+                let saved = self.library.set_setting("recordings", &folder.to_string_lossy());
+                self.check(saved);
+            }
+        });
     }
 
     fn load(&mut self, deck: usize, id: i64) {
@@ -335,6 +412,7 @@ impl App {
                 if button.on_hover_text(help).clicked() {
                     self.panel.set_assist(!assist);
                 }
+                self.record_button(ui);
                 if let Some((text, at)) = &self.toast
                     && at.elapsed() < TOAST
                 {
@@ -534,6 +612,11 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.jobs.add(dropped);
         }
+        if let Some(error) = self.recorder.as_ref().and_then(Recorder::error) {
+            self.recorder = None;
+            let text = t("The recording stopped", "La grabación se ha parado");
+            self.toast = Some((format!("{text}: {error}"), Instant::now()));
+        }
         if let Some(error) = self.jobs.errors().pop() {
             self.toast = Some((error, Instant::now()));
         }
@@ -578,6 +661,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.recorder = None;
         let fade = settings::crossfade_text(&self.remote.state.crossfade());
         let _ = self.library.set_setting("crossfader", &fade);
         for d in 0..DECKS {
@@ -586,5 +670,16 @@ impl eframe::App for App {
                 .library
                 .set_setting(&format!("motor.{d}"), &deck_view::motor_text(&motor));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_reads_like_a_clock() {
+        assert_eq!(elapsed(59), "0:00:59");
+        assert_eq!(elapsed(3 * 3600 + 25 * 60 + 7), "3:25:07");
     }
 }

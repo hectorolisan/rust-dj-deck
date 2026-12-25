@@ -36,6 +36,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
 | Sampler | 8 one-shot pads. The first four come with an airhorn, a siren, a subdrop and a sweep up, made by the app itself; right click a pad to change or remove its sound |
+| Recording | Saves the mix to a 24-bit WAV, in `Rust DJ Deck` inside your music folder or wherever you choose |
 | Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
 | Languages | English and Spanish, in the settings |
 | Assistant | Shows only the tracks that match the one playing in key and tempo |

@@ -40,6 +40,21 @@ fn command(path: &Path) -> Command {
     command
 }
 
+/// Opens a folder.
+pub fn open(folder: &Path) -> rust_dj_core::Result<()> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let folder: std::path::PathBuf = folder.components().collect();
+    let mut child = Command::new(program).arg(folder).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 pub fn show(path: &Path) -> rust_dj_core::Result<()> {
     // Explorer opens another folder when the file is missing.
     std::fs::metadata(path)?;

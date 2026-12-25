@@ -62,6 +62,8 @@ pub enum Command {
     LoadSample(usize, Option<Arc<Audio>>),
     PlaySample(usize),
     StopSample(usize),
+    /// Queue that gets the mix, until there is none.
+    Record(Option<Producer<Frame>>),
 }
 
 /// Sounds the callback is done with, freed elsewhere.
@@ -70,6 +72,7 @@ enum Trash {
     Track(Arc<Track>),
     Stems(Arc<Stems>),
     Audio(Arc<Audio>),
+    Record(Producer<Frame>),
 }
 
 #[derive(Default)]
@@ -196,6 +199,8 @@ pub struct State {
     pub board_volume: Flag,
     pub level: F32,
     pub samples: [Flag; SAMPLES],
+    /// The disk was too slow and the recording lost some sound.
+    pub record_gap: Flag,
 }
 
 impl State {
@@ -213,6 +218,7 @@ impl State {
 pub struct Remote {
     commands: Mutex<Producer<Command>>,
     trash: Mutex<Consumer<Trash>>,
+    pub rate: u32,
     pub state: Arc<State>,
 }
 
@@ -354,10 +360,12 @@ pub struct Engine {
     samplers: [Sampler; SAMPLES],
     limiter: Limiter,
     phones: Limiter,
+    record: Option<Producer<Frame>>,
 }
 
 impl Engine {
     pub fn new(rate: u32) -> (Self, Arc<Remote>) {
+        let hz = rate;
         let rate = rate as f32;
         let (tx, rx) = RingBuffer::new(1024);
         let (trash_tx, trash_rx) = RingBuffer::new(256);
@@ -378,11 +386,13 @@ impl Engine {
             samplers: std::array::from_fn(|_| Sampler { sound: None, at: None }),
             limiter: Limiter::new(rate),
             phones: Limiter::new(rate),
+            record: None,
         };
         engine.publish(1.0, 0.0);
         let remote = Remote {
             commands: Mutex::new(tx),
             trash: Mutex::new(trash_rx),
+            rate: hz,
             state,
         };
         (engine, Arc::new(remote))
@@ -552,6 +562,11 @@ impl Engine {
             }
             Command::PlaySample(i) => self.samplers[i].at = Some(0.0),
             Command::StopSample(i) => self.samplers[i].at = None,
+            Command::Record(queue) => {
+                if let Some(old) = std::mem::replace(&mut self.record, queue) {
+                    self.discard(Trash::Record(old));
+                }
+            }
         }
     }
 
@@ -608,6 +623,9 @@ impl Engine {
             let phones = scale(cued, self.phones_level.next());
             let master = self.limiter.run(master);
             peak = peak.max(master[0].abs()).max(master[1].abs());
+            if self.record.as_mut().is_some_and(|r| r.push(master).is_err()) {
+                self.state.record_gap.set(true);
+            }
             frame.fill(0.0);
             if channels == 1 {
                 frame[0] = (master[0] + master[1]) * 0.5;
