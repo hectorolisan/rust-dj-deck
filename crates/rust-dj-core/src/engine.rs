@@ -241,9 +241,9 @@ fn knob_gain(knob: f32, max: f32) -> f32 {
 /// How the crossfader goes from one deck to the other.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crossfade {
-    /// Constant power instead of linear.
+    /// One deck gives way to the other with the same loudness, instead of both in full in the middle.
     pub power: bool,
-    /// From 0, the whole way to open a deck, to 1, a cut at the very end.
+    /// From 0, a change along the whole way, to 1, a cut: at the ends, or in the middle with constant power.
     pub speed: f32,
     pub reverse: bool,
     /// Both decks play in full wherever it is.
@@ -270,14 +270,12 @@ impl Crossfade {
         }
         let x = if self.reverse { 1.0 - x } else { x };
         let way = (1.0 - self.speed).max(0.02);
-        [1.0 - x, x].map(|open| {
-            let g = (open / way).min(1.0);
-            if self.power {
-                (g * std::f32::consts::FRAC_PI_2).sin()
-            } else {
-                g
-            }
-        })
+        if self.power {
+            let x = ((x - 0.5) / way + 0.5).clamp(0.0, 1.0);
+            [1.0 - x, x].map(|open| (open * std::f32::consts::FRAC_PI_2).sin())
+        } else {
+            [1.0 - x, x].map(|open| (open / way).min(1.0))
+        }
     }
 }
 
@@ -732,11 +730,16 @@ mod tests {
             let [a, b] = fade(true, 0.0).gains(x);
             assert!((a * a + b * b - 1.0).abs() < 1e-5);
         }
-        // The fastest ones cut at the ends.
-        for power in [false, true] {
-            assert_eq!(fade(power, 1.0).gains(0.0), [1.0, 0.0]);
-            assert_eq!(fade(power, 1.0).gains(0.03), [1.0, 1.0]);
-        }
+        // The fastest ones cut: at the ends, or in the middle.
+        assert_eq!(fade(false, 1.0).gains(0.0), [1.0, 0.0]);
+        assert_eq!(fade(false, 1.0).gains(0.03), [1.0, 1.0]);
+        assert_eq!(fade(true, 1.0).gains(0.48), [1.0, 0.0]);
+        assert_eq!(fade(true, 1.0).gains(0.52), [0.0, 1.0]);
+        // The difference can be heard with the settings of a new user.
+        assert_eq!(fade(false, 0.5).gains(0.75), [0.5, 1.0]);
+        assert_eq!(fade(true, 0.5).gains(0.75), [0.0, 1.0]);
+        let [a, b] = fade(true, 0.5).gains(0.5);
+        assert!((a - 0.707).abs() < 1e-3 && (b - 0.707).abs() < 1e-3);
     }
 
     #[test]

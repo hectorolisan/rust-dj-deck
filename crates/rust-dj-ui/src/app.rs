@@ -8,7 +8,7 @@ use crate::{credit, files, settings, theme, wave};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::decode;
-use rust_dj_core::engine::{Command, DECKS, DeckCommand, Remote, SAMPLES};
+use rust_dj_core::engine::{Command, Crossfade, DECKS, DeckCommand, Remote, SAMPLES};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
@@ -393,7 +393,11 @@ impl App {
             ui,
             p,
             "Crossfader",
-            t("From one deck to the other", "De un deck al otro"),
+            match self.remote.state.crossfade() {
+                Crossfade { power: true, .. } => t("One gives way to the other", "Uno deja paso al otro"),
+                Crossfade { speed: 0.5.., .. } => t("Both in full in the middle", "Los dos enteros en el centro"),
+                _ => t("From one deck to the other", "De un deck al otro"),
+            },
             |ui| {
                 settings::crossfader(ui, p, &self.remote);
             },
