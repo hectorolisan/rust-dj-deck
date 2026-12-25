@@ -191,6 +191,14 @@ impl Jobs {
         let row = self.library.track(id)?;
         let audio = decode::decode(&row.path).map_err(|e| format!("{}: {e}", row.path.display()))?;
         let (flip, flip_auto) = self.library.flip(id)?;
+        let mut loudness = row.loudness;
+        // Analyzed before it was measured.
+        if loudness.is_none() {
+            loudness = guard(|| Ok(analysis::loudness(&audio)))?;
+            if let Some(loudness) = loudness {
+                self.library.set_loudness(id, loudness)?;
+            }
+        }
         let track = Arc::new(Track {
             id,
             audio,
@@ -199,6 +207,7 @@ impl Jobs {
             loops: self.library.loops(id)?,
             flip,
             flip_auto,
+            loudness,
         });
         if self.loads[deck].load(SeqCst) != ticket {
             return Ok(());

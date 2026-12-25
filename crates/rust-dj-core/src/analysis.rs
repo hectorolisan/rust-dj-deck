@@ -15,6 +15,7 @@ pub struct Analysis {
     pub grid: Option<Grid>,
     pub key: Option<Key>,
     pub wave: Vec<Column>,
+    pub loudness: Option<f32>,
 }
 
 pub fn analyze(audio: &Audio) -> Analysis {
@@ -24,7 +25,71 @@ pub fn analyze(audio: &Audio) -> Analysis {
         grid: grid(&mono, rate),
         key: key(&mono, rate),
         wave: wave(&mono, rate),
+        loudness: loudness(audio),
     }
+}
+
+/// Second order filter for a whole track, as `b` and `a`.
+struct Weight {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [[f64; 2]; 2],
+}
+
+impl Weight {
+    fn run(&mut self, ch: usize, x: f64) -> f64 {
+        let (Self { b, a, .. }, z) = (&*self, self.z[ch]);
+        let y = b[0] * x + z[0];
+        self.z[ch] = [b[1] * x - a[0] * y + z[1], b[2] * x - a[1] * y];
+        y
+    }
+}
+
+/// Loudness in LUFS without the silences (ITU-R BS.1770). `None` when nothing can be heard.
+pub fn loudness(audio: &Audio) -> Option<f32> {
+    let rate = f64::from(audio.rate);
+    let filter = |freq: f64, q: f64, top: &dyn Fn(f64) -> [f64; 3]| {
+        let k = (std::f64::consts::PI * freq / rate).tan();
+        let a0 = 1.0 + k / q + k * k;
+        Weight {
+            b: top(k).map(|b| b / a0),
+            a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+            z: [[0.0; 2]; 2],
+        }
+    };
+    // What the head does to the highs, and the ear to the lows, for any sample rate.
+    const Q: f64 = 0.707_175_236_955_419_6;
+    let high = 10f64.powf(3.999_843_853_973_347 / 20.0);
+    let middle = high.powf(0.499_666_774_154_541_6);
+    let mut head = filter(1_681.974_450_955_533, Q, &|k| {
+        let (side, square) = (middle * k / Q, k * k);
+        [high + side + square, 2.0 * (square - high), high - side + square]
+    });
+    let mut ear = filter(38.135_470_876_024_44, 0.500_327_037_323_877_3, &|k| {
+        let a0 = 1.0 + k / 0.500_327_037_323_877_3 + k * k;
+        [a0, -2.0 * a0, a0]
+    });
+    // Power of each tenth of a second, joined in blocks of four.
+    let hop = (audio.rate / 10).max(1) as usize;
+    let mut tenths = Vec::with_capacity(audio.frames.len() / hop + 1);
+    let mut sum = 0.0;
+    for (i, frame) in audio.iter().enumerate() {
+        for (ch, x) in frame.into_iter().enumerate() {
+            let x = head.run(ch, f64::from(x));
+            sum += ear.run(ch, x).powi(2);
+        }
+        if (i + 1) % hop == 0 {
+            tenths.push(std::mem::take(&mut sum) / hop as f64);
+        }
+    }
+    let blocks: Vec<f64> = tenths.windows(4).map(|w| w.iter().sum::<f64>() / 4.0).collect();
+    let lufs = |power: f64| -0.691 + 10.0 * power.log10();
+    let mean = |gate: f64| {
+        let loud = blocks.iter().filter(|p| lufs(**p) > gate);
+        let (sum, count) = loud.fold((0.0, 0), |(sum, n), p| (sum + p, n + 1));
+        (count > 0).then(|| lufs(sum / f64::from(count)))
+    };
+    mean(mean(-70.0)? - 10.0).map(|l| l as f32)
 }
 
 /// Magnitudes of windowed FFTs of `size` samples every `hop`, one call per frame.
@@ -460,6 +525,25 @@ mod tests {
         let (bass, treble) = (column(50.0), column(10_000.0));
         assert!(bass[0] > 200 && bass[2] < 30, "{bass:?}");
         assert!(treble[0] < 10 && treble[2] > 200, "{treble:?}");
+    }
+
+    #[test]
+    fn loudness_is_the_one_of_the_standard() {
+        let tone = |rate: u32, level: f32| {
+            let frames = (0..10 * rate).map(move |i| [(TAU * 997.0 * i as f32 / rate as f32).sin() * level; 2]);
+            frames.collect::<Vec<_>>()
+        };
+        for rate in [44_100, 48_000] {
+            // A tone of 997 Hz in both channels measures its own peak.
+            let mut frames = tone(rate, 0.1);
+            let found = loudness(&Audio::new(rate, frames.clone())).unwrap();
+            assert!((found + 20.0).abs() < 0.1, "{found}");
+            // The silences do not count.
+            frames.extend(vec![[0.0; 2]; 20 * rate as usize]);
+            let found = loudness(&Audio::new(rate, frames)).unwrap();
+            assert!((found + 20.0).abs() < 0.2, "{found}");
+        }
+        assert_eq!(loudness(&Audio::new(RATE, vec![[0.0; 2]; 100_000])), None);
     }
 
     #[test]

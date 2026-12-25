@@ -438,7 +438,9 @@ pub fn time(seconds: f64, tenths: bool) -> String {
 
 /// `1/4`, `16`...
 pub fn beats(n: f64) -> String {
-    if n < 1.0 {
+    if n == 0.75 {
+        "3/4".into()
+    } else if n < 1.0 {
         format!("1/{}", (1.0 / n).round())
     } else {
         format!("{n}")
@@ -454,7 +456,7 @@ mod tests {
         assert_eq!(time(187.45, true), "3:07.4");
         assert_eq!(time(59.99, false), "0:59");
         assert_eq!(time(-1.0, false), "0:00");
-        assert_eq!([0.125, 1.0, 16.0].map(beats), ["1/8", "1", "16"]);
+        assert_eq!([0.125, 0.75, 1.0, 16.0].map(beats), ["1/8", "3/4", "1", "16"]);
     }
 
     #[test]

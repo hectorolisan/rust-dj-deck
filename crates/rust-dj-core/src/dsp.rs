@@ -190,6 +190,10 @@ pub const SILENT: f32 = 1e-6;
 
 pub const FX: usize = 3;
 pub const FX_NAMES: [&str; FX] = ["Echo", "Reverb", "Crush"];
+/// How much of each effect, from 0 to 1, until the user changes it.
+pub const FX_AMOUNT: f32 = 0.5;
+/// Beats between two repeats of the echo.
+pub const ECHO_BEATS: f64 = 0.5;
 
 /// Longest echo: one beat at 40 BPM.
 const ECHO_SECONDS: f32 = 1.5;
@@ -235,10 +239,13 @@ impl Line {
     }
 }
 
-/// Echo, reverb and bitcrusher in series. Echo and reverb tails ring out after they are turned off.
+/// Echo, reverb and bitcrusher. The tails of the echo and the reverb ring out after they are turned off, and after the
+/// fader is closed: they come after it.
 pub struct Fx {
     rate: f32,
     on: [Smooth; FX],
+    amount: [Smooth; FX],
+    pub echo_beats: f64,
     echo: Vec<Frame>,
     echo_at: usize,
     combs: [[Line; 4]; 2],
@@ -256,6 +263,8 @@ impl Fx {
         Self {
             rate,
             on: [Smooth::new(0.0, 10.0, rate); FX],
+            amount: [Smooth::new(FX_AMOUNT, 10.0, rate); FX],
+            echo_beats: ECHO_BEATS,
             quiet: len,
             echo: vec![[0.0; 2]; len],
             echo_at: 0,
@@ -270,26 +279,52 @@ impl Fx {
         self.on[slot].target = f32::from(u8::from(on));
     }
 
-    /// `beat` is the length of a beat in seconds as it sounds now.
-    pub fn run(&mut self, x: Frame, beat: f32) -> Frame {
-        let [echo, reverb, crush] = &mut self.on;
-        let (echo, reverb, crush) = (echo.next(), reverb.next(), crush.next());
+    pub fn set_amount(&mut self, slot: usize, amount: f32) {
+        self.amount[slot].target = amount.clamp(0.0, 1.0);
+    }
 
-        let len = self.echo.len();
-        let off = echo == 0.0 && reverb == 0.0 && crush == 0.0;
-        // Once the tails are gone there is nothing to do.
-        if (off || x == [0.0; 2]) && self.quiet >= len {
+    pub fn amount(&self, slot: usize) -> f32 {
+        self.amount[slot].target
+    }
+
+    /// The bitcrusher. It has no tail and its steps depend on the volume: it goes before the fader.
+    pub fn crush(&mut self, x: Frame) -> Frame {
+        let on = self.on[2].next();
+        if on == 0.0 {
             return x;
         }
-        // Half beat repeats.
-        let delay = ((beat * 0.5 * self.rate) as usize).clamp(1, len - 1);
+        let amount = self.amount[2].next();
+        if self.hold == 0 {
+            // From 8 bits to 4, and from 12 kHz to 3 kHz.
+            let steps = (7.0 - 4.0 * amount).exp2();
+            self.held = x.map(|v| (v * steps).round() / steps);
+            self.hold = (self.rate / (12_000.0 * (-2.0 * amount).exp2())).max(1.0) as u32;
+        }
+        self.hold -= 1;
+        std::array::from_fn(|ch| x[ch] + (self.held[ch] - x[ch]) * on)
+    }
+
+    /// Echo and reverb. `beat` is the length of a beat in seconds as it sounds now.
+    pub fn run(&mut self, x: Frame, beat: f32) -> Frame {
+        let [echo, reverb, _] = &mut self.on;
+        let (echo, reverb) = (echo.next(), reverb.next());
+
+        let len = self.echo.len();
+        let idle = (echo == 0.0 && reverb == 0.0) || x == [0.0; 2];
+        // Once the tails are gone there is nothing to do.
+        if idle && self.quiet >= len {
+            return x;
+        }
+        let [repeats, room, _] = &mut self.amount;
+        let (repeats, room) = (repeats.next(), room.next());
+        let delay = ((beat * self.echo_beats as f32 * self.rate) as usize).clamp(1, len - 1);
         let wet = self.echo[(self.echo_at + len - delay) % len];
-        let fed = add(scale(x, echo), scale(wet, 0.6));
+        let fed = add(scale(x, echo), scale(wet, 0.3 + 0.6 * repeats));
         self.echo[self.echo_at] = fed.map(flush);
         self.echo_at = (self.echo_at + 1) % len;
-        let mut y = add(x, scale(wet, 0.6));
+        let mut y = add(x, scale(wet, 1.2 * repeats));
 
-        let send = (y[0] + y[1]) * 0.5 * reverb * 0.12;
+        let send = (y[0] + y[1]) * reverb * 0.12 * room;
         for (ch, out) in y.iter_mut().enumerate() {
             let mut tail = 0.0;
             for comb in &mut self.combs[ch] {
@@ -300,17 +335,9 @@ impl Fx {
             }
             *out += tail;
         }
-
-        if self.hold == 0 {
-            // 6 bits.
-            self.held = y.map(|v| (v * 32.0).round() / 32.0);
-            self.hold = (self.rate / 6_000.0) as u32;
-        }
-        self.hold -= 1;
-        let out: Frame = std::array::from_fn(|ch| y[ch] + (self.held[ch] - y[ch]) * crush);
-        let heard = !(off || x == [0.0; 2]) || (0..2).any(|ch| (out[ch] - x[ch]).abs() > SILENT);
+        let heard = !idle || (0..2).any(|ch| (y[ch] - x[ch]).abs() > SILENT);
         self.quiet = if heard { 0 } else { self.quiet + 1 };
-        out
+        y
     }
 }
 
@@ -378,6 +405,37 @@ mod tests {
         // They wake up with the first sound.
         fx.set(0, true);
         assert!((0..44_100).any(|i| (fx.run([if i < 9000 { 0.5 } else { 0.0 }; 2], 0.5)[0]).abs() > 0.1 && i > 11_000));
+    }
+
+    #[test]
+    fn amounts_change_the_effects() {
+        // Loudest repeat after one hit, and when it comes.
+        let echo = |amount: f32, beats: f64| {
+            let mut fx = Fx::new(RATE);
+            fx.set(0, true);
+            fx.set_amount(0, amount);
+            fx.echo_beats = beats;
+            (0..8820).for_each(|_| _ = fx.run([1e-5; 2], 0.5));
+            fx.run([1.0; 2], 0.5);
+            let tail = (1..44_100).map(|i| (i, fx.run([0.0; 2], 0.5)[0]));
+            tail.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap()
+        };
+        assert_eq!([echo(0.5, 0.25).0, echo(0.5, 0.75).0], [5512, 16_537]);
+        assert!(echo(0.0, 0.5).1 < 0.01 && (echo(1.0, 0.5).1 - 1.2).abs() < 0.01);
+        let steps = |amount: f32| {
+            let mut fx = Fx::new(RATE);
+            fx.set(2, true);
+            fx.set_amount(2, amount);
+            let mut seen = std::collections::HashSet::new();
+            for i in 0..88_200 {
+                let y = fx.crush([(i as f32 * 0.01).sin(); 2])[0];
+                if i > 44_100 {
+                    seen.insert((y * 1000.0).round() as i32);
+                }
+            }
+            seen.len()
+        };
+        assert!(steps(1.0) < 20 && steps(0.0) > 100);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The audio callback must not allocate or free.
 
 use rust_dj_core::deck::{Audio, Curve, Grid, HOT_CUES, Motor, Stems, Track};
-use rust_dj_core::engine::{Command, Crossfade, DeckCommand as C, Engine, SyncMode};
+use rust_dj_core::engine::{Command, Crossfade, DeckCommand as C, Engine, SampleMode, SyncMode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -37,6 +37,7 @@ fn track(id: i64) -> Option<Arc<Track>> {
         loops: Default::default(),
         flip: vec![],
         flip_auto: false,
+        loudness: None,
     }))
 }
 
@@ -79,11 +80,23 @@ fn callback_does_not_allocate() {
         }
         let sound = Audio::new(44_100, vec![[0.1; 2]; 100]);
         remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
+        let mode = SampleMode {
+            looped: true,
+            sync: true,
+            ..Default::default()
+        };
+        remote.send(Command::SampleMode(0, mode));
         remote.send(Command::PlaySample(0));
+        remote.send(Command::CueMix(0.5));
+        remote.send(Command::SplitCue(round % 2 == 0));
+        remote.send(Command::AutoGain(true));
         remote.send(Command::Crossfade(Crossfade::default()));
         remote.send(Command::SyncMode(SyncMode::Smart));
         for d in 0..2 {
             remote.deck(d, C::Quantize(1.0));
+            remote.deck(d, C::Slip(true));
+            remote.deck(d, C::FxAmount(0, 0.7));
+            remote.deck(d, C::EchoBeats(0.75));
             remote.deck(d, C::FlipRecord);
             remote.deck(d, C::FlipStop);
             remote.deck(d, C::KeyLock(true));

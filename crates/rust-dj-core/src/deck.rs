@@ -50,6 +50,11 @@ impl Audio {
         self.frames.get(i).map(|f| scale(f.map(f32::from), self.unit()))
     }
 
+    /// Between two frames. Silence outside the sound.
+    pub fn at(&self, index: f64) -> Frame {
+        scale(read(&self.frames, index), self.unit())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = Frame> {
         self.frames.iter().map(|f| scale(f.map(f32::from), self.unit()))
     }
@@ -141,6 +146,8 @@ pub struct Track {
     pub flip: Vec<Leap>,
     /// The flip starts with the track.
     pub flip_auto: bool,
+    /// In LUFS.
+    pub loudness: Option<f32>,
 }
 
 /// Drums, bass, other and vocals, the order of the Demucs model.
@@ -273,6 +280,12 @@ pub struct Deck {
     pub looping: bool,
     pub loop_beats: f64,
     loop_in: Option<f64>,
+    /// Loops, held hot cues and the hand leave the track going on underneath, and it comes back there after them.
+    slip: bool,
+    /// Where the track goes on meanwhile.
+    under: Option<f64>,
+    /// Hot cue that is held while it plays.
+    held: Option<usize>,
     /// Where the hand on the jog wheel wants the record.
     hand: Option<f64>,
     /// Keeps the pitch when the tempo changes, except under the hand and while the motor stops or starts.
@@ -318,6 +331,9 @@ impl Deck {
             looping: false,
             loop_beats: 4.0,
             loop_in: None,
+            slip: false,
+            under: None,
+            held: None,
             hand: None,
             key_lock: false,
             shift: 0,
@@ -363,6 +379,8 @@ impl Deck {
         self.bounds = None;
         self.looping = false;
         self.loop_in = None;
+        self.under = None;
+        self.held = None;
         self.hand = None;
         self.grain = None;
         self.set_shift(0);
@@ -485,8 +503,38 @@ impl Deck {
         }
     }
 
+    pub fn slip(&self) -> bool {
+        self.slip
+    }
+
+    /// Turned off in the middle of something, the track stays where it sounds.
+    pub fn set_slip(&mut self, on: bool) {
+        self.slip = on;
+        self.under = None;
+    }
+
+    /// The track goes on from here underneath, if it was not already.
+    fn dive(&mut self) {
+        if self.slip && self.playing && self.under.is_none() {
+            self.under = Some(self.pos);
+        }
+    }
+
+    /// Goes back to the track once nothing holds it.
+    fn surface(&mut self) {
+        if !self.looping
+            && self.held.is_none()
+            && self.hand.is_none()
+            && let Some(at) = self.under.take()
+        {
+            self.jump(at);
+            self.flip_from_here();
+        }
+    }
+
     pub fn seek(&mut self, to: f64) {
         self.slice = None;
+        self.under = None;
         self.jump(to);
         self.flip_from_here();
         // Out of the loop on purpose: it must not pull the track back.
@@ -500,6 +548,7 @@ impl Deck {
             return;
         }
         self.slice = None;
+        self.under = None;
         // PLAY while CUE is held keeps the track going.
         if self.preview.take().is_none() {
             self.playing = !self.playing;
@@ -587,10 +636,18 @@ impl Deck {
     pub fn hot_cue(&mut self, slot: usize, down: bool) {
         if !down {
             self.release();
+            if self.held == Some(slot) {
+                self.held = None;
+                self.surface();
+            }
         } else if self.track.is_none() {
         } else if let Some(at) = self.cues[slot] {
             if self.playing {
+                self.dive();
+                let under = self.under;
                 self.seek(at + self.late());
+                self.under = under;
+                self.held = under.map(|_| slot);
             } else {
                 self.preview(at);
             }
@@ -687,8 +744,10 @@ impl Deck {
         };
         if self.looping && self.bounds == Some((start, end)) {
             self.looping = false;
+            self.surface();
             return;
         }
+        self.dive();
         self.jump(start + if self.playing { self.late() } else { 0.0 });
         self.set_loop(start, end);
     }
@@ -712,6 +771,7 @@ impl Deck {
     pub fn toggle_loop(&mut self) {
         if self.looping {
             self.looping = false;
+            self.surface();
             return;
         }
         let Some(grid) = self.grid.filter(|_| self.track.is_some()) else {
@@ -720,6 +780,7 @@ impl Deck {
         // Short loops start on their own fraction of the beat. A press slightly early takes the next one.
         let step = self.loop_beats.min(1.0);
         let start = grid.first + (grid.beats_at(self.pos) / step + 0.15).floor() * step * grid.beat();
+        self.dive();
         self.set_loop(start, start + self.loop_beats * grid.beat());
     }
 
@@ -737,18 +798,24 @@ impl Deck {
     pub fn loop_in(&mut self) {
         self.loop_in = self.track.is_some().then_some(self.snap(self.pos));
         self.looping = false;
+        self.under = None;
     }
 
     pub fn loop_out(&mut self) {
         let end = self.snap(self.pos);
         if let Some(start) = self.loop_in.filter(|s| end - s > 0.02) {
+            self.dive();
             self.set_loop(start, end);
         }
     }
 
     pub fn touch(&mut self, down: bool) {
+        if down {
+            self.dive();
+        }
         self.hand = (down && self.track.is_some()).then_some(self.pos);
         self.ramp = None;
+        self.surface();
     }
 
     /// Moves the record under the hand, or the stopped record.
@@ -805,6 +872,9 @@ impl Deck {
             if self.hand.is_none() && self.pos > 0.0 {
                 self.playing = false;
             }
+        }
+        if let Some(under) = &mut self.under {
+            *under = (*under + self.tempo * dt).min(end);
         }
         self.leap(before);
         if let Some(slice) = &mut self.slice {
@@ -894,6 +964,51 @@ mod tests {
 
     const RATE: u32 = 44_100;
 
+    #[test]
+    fn slip_comes_back_to_where_the_track_would_be() {
+        let mut d = deck(60);
+        d.grid = Some(Grid { bpm: 120.0, first: 0.0 });
+        d.cues[1] = Some(20.0);
+        d.set_slip(true);
+        d.play_pause();
+        let run = |d: &mut Deck, seconds: f64| (0..(seconds * 44_100.0) as usize).for_each(|_| _ = d.run(None));
+        run(&mut d, 1.0);
+        let start = d.pos;
+        // A loop, a hot cue that is held inside of it, and the hand.
+        d.toggle_loop();
+        run(&mut d, 3.0);
+        assert!(d.pos < 3.1);
+        d.hot_cue(1, true);
+        run(&mut d, 1.0);
+        assert!((d.pos - 21.0).abs() < 0.01);
+        d.hot_cue(1, false);
+        assert!((d.pos - start - 4.0).abs() < 1e-3, "{}", d.pos);
+        d.touch(true);
+        d.scratch(-0.5);
+        run(&mut d, 1.0);
+        assert!(d.pos < start + 4.0);
+        d.touch(false);
+        run(&mut d, 1.0);
+        assert!((d.pos - start - 6.0).abs() < 0.01, "{}", d.pos);
+        // Two at once: the last one to end brings it back.
+        d.toggle_loop();
+        d.touch(true);
+        run(&mut d, 3.0);
+        d.toggle_loop();
+        assert!(d.pos < start + 7.0);
+        d.touch(false);
+        assert!((d.pos - start - 9.0).abs() < 0.01, "{}", d.pos);
+        // A jump on purpose stays, and without slip nothing comes back.
+        d.toggle_loop();
+        d.seek(40.0);
+        run(&mut d, 1.0);
+        d.set_slip(false);
+        d.hot_cue(1, true);
+        d.hot_cue(1, false);
+        run(&mut d, 1.0);
+        assert!((d.pos - 21.0).abs() < 0.01, "{}", d.pos);
+    }
+
     fn deck(seconds: usize) -> Deck {
         let mut deck = Deck::new(RATE as f32);
         deck.load(Some(Arc::new(Track {
@@ -904,6 +1019,7 @@ mod tests {
             loops: [None; LOOPS],
             flip: vec![],
             flip_auto: false,
+            loudness: None,
         })));
         deck
     }
@@ -945,6 +1061,7 @@ mod tests {
             loops: [None; LOOPS],
             flip: vec![],
             flip_auto: false,
+            loudness: None,
         };
         d.load(Some(Arc::new(track)));
         d.play_pause();

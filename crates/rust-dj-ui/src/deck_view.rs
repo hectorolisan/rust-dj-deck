@@ -348,12 +348,13 @@ impl DeckView {
                 ui.set_width(ui.available_width() - TEMPO - GAP);
                 transport(ui, p, remote, deck, color);
                 let modes = shown.pads && shown.modes.contains(&true);
-                let height = row_height(shown.loops, shown.pads, modes || shown.quantize);
+                let extras = modes || shown.quantize || shown.slip;
+                let height = row_height(shown.loops, shown.pads, extras);
                 if shown.loops {
                     loops(ui, p, state, height, &send);
                 }
-                if modes || shown.quantize {
-                    banks(ui, p, state, panel, deck, modes, shown.quantize, &send);
+                if extras {
+                    banks(ui, p, state, panel, deck, shown, &send);
                 }
                 if !shown.pads {
                     return;
@@ -559,19 +560,17 @@ fn row_height(loops: bool, pads: bool, banks: bool) -> f32 {
     ((ROWS - TRANSPORT - banks) / rows - GAP).min(ROW * 1.7)
 }
 
-/// What the first row of pads does, and what the beats are rounded to.
-#[allow(clippy::too_many_arguments)]
+/// What the first row of pads does, what the beats are rounded to, and slip.
 fn banks(
     ui: &mut egui::Ui,
     p: &Palette,
     state: &DeckState,
     panel: &Panel,
     deck: usize,
-    modes: bool,
-    quantize: bool,
+    shown: &Shown,
     send: &impl Fn(C),
 ) {
-    const QUANTIZE: f32 = 46.0;
+    const BUTTON: f32 = 46.0;
     ui.horizontal(|ui| {
         let options = [
             (Bank::Cues, "Cues"),
@@ -580,14 +579,25 @@ fn banks(
             (Bank::Loops, "Loops"),
             (Bank::Flip, "Flip"),
         ];
-        if modes {
+        if shown.pads && shown.modes.contains(&true) {
             let mut bank = panel.bank(deck);
             let on: Vec<_> = options.into_iter().filter(|(b, _)| panel.has_bank(*b)).collect();
-            let width = ui.available_width() - if quantize { QUANTIZE + GAP } else { 0.0 };
+            let buttons = f32::from(u8::from(shown.quantize) + u8::from(shown.slip));
+            let width = ui.available_width() - buttons * (BUTTON + GAP);
             widgets::segments(ui, p, &format!("bank {deck}"), &on, &mut bank, width);
             panel.set_bank(deck, bank);
         }
-        if !quantize {
+        if shown.slip {
+            let slip = Pad::new("SLIP", p.tint("yellow"), state.slip.get()).soft();
+            let slip = slip.show(ui, vec2(BUTTON, BANKS)).on_hover_text(t(
+                "Slip: after a loop, a held hot cue or a scratch the track goes on where it would be",
+                "Slip: tras un loop, un hot cue mantenido o un scratch la canción sigue por donde iría",
+            ));
+            if slip.clicked() {
+                send(C::Slip(!state.slip.get()));
+            }
+        }
+        if !shown.quantize {
             return;
         }
         let beats = state.quantize.get();
@@ -598,7 +608,7 @@ fn banks(
         };
         let quantize = Pad::new(&text, p.tint("yellow"), beats > 0.0)
             .soft()
-            .show(ui, vec2(QUANTIZE, BANKS));
+            .show(ui, vec2(BUTTON, BANKS));
         let quantize = quantize.on_hover_text(t(
             "Quantize: cues, loops and jumps on the beat. Right click: how much",
             "Quantize: cues, loops y saltos a ritmo. Clic derecho: cuánto",
@@ -812,9 +822,35 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, height: f32, send:
         let size = cell(ui, FX_NAMES.len() + 1, height);
         for (i, name) in FX_NAMES.iter().enumerate() {
             let on = state.fx[i].get();
-            if Pad::new(name, p.tint("indigo"), on).show(ui, size).clicked() {
+            let echo = i == 0;
+            let beats = state.echo_beats.get();
+            let note = if echo { widgets::beats(beats) } else { String::new() };
+            let pad = Pad::new(name, p.tint("indigo"), on).note(&note).show(ui, size);
+            let pad = pad.on_hover_text(t("Right click: how much", "Clic derecho: cuánto"));
+            if pad.clicked() {
                 send(C::Fx(i, !on));
             }
+            Popup::context_menu(&pad)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let mut amount = state.fx_amount[i].get() * 100.0;
+                    let slider = egui::Slider::new(&mut amount, 0.0..=100.0)
+                        .fixed_decimals(0)
+                        .suffix(" %");
+                    if ui.add(slider.text(t("Amount", "Cantidad"))).changed() {
+                        send(C::FxAmount(i, amount / 100.0));
+                    }
+                    if !echo {
+                        return;
+                    }
+                    ui.horizontal(|ui| {
+                        for (option, text) in [(0.25, "1/4"), (0.5, "1/2"), (0.75, "3/4"), (1.0, "1 beat")] {
+                            if ui.radio(beats == option, text).clicked() {
+                                send(C::EchoBeats(option));
+                            }
+                        }
+                    });
+                });
         }
         let target = state.fx_target();
         let text = target.map_or(t("FX: all", "FX: todo"), stem_name);
@@ -892,6 +928,19 @@ fn tempo(
     });
 }
 
+/// Amounts of the effects and beats of the echo, in one line of text.
+pub fn fx_text(state: &DeckState) -> String {
+    let [a, b, c] = state.fx_amount.each_ref().map(|a| a.get());
+    format!("{a} {b} {c} {}", state.echo_beats.get())
+}
+
+pub fn parse_fx(text: &str) -> Option<Vec<C>> {
+    let parts: Option<Vec<f32>> = text.split(' ').map(|v| v.parse().ok()).collect();
+    let (beats, amounts) = parts.as_deref()?.split_last().filter(|p| p.1.len() == FX_NAMES.len())?;
+    let amounts = amounts.iter().enumerate().map(|(i, a)| C::FxAmount(i, *a));
+    Some(amounts.chain([C::EchoBeats(f64::from(*beats))]).collect())
+}
+
 /// Motor settings in one line of text.
 pub fn motor_text(m: &Motor) -> String {
     format!("{} {} {}", m.brake, m.spin_up, m.curve as u32)
@@ -962,6 +1011,7 @@ mod tests {
             loops: Default::default(),
             flip: vec![],
             flip_auto: false,
+            loudness: None,
         };
         remote.deck(0, C::Load(Some(Arc::new(track))));
         let state = &remote.state.decks[0];
@@ -994,6 +1044,19 @@ mod tests {
         assert!(state.grid().unwrap().bpm < 119.0);
         drop(library);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn effect_settings_round_trip() {
+        let (mut engine, remote) = rust_dj_core::engine::Engine::new(8000);
+        let mut run = || engine.process(&mut [0.0; 160], 2);
+        for command in parse_fx("0.25 1 0.5 0.75").unwrap() {
+            remote.deck(1, command);
+        }
+        run();
+        assert_eq!(fx_text(&remote.state.decks[1]), "0.25 1 0.5 0.75");
+        assert_eq!(fx_text(&remote.state.decks[0]), "0.5 0.5 0.5 0.5");
+        assert!(parse_fx("").is_none() && parse_fx("1 2").is_none());
     }
 
     #[test]

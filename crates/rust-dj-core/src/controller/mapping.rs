@@ -18,6 +18,7 @@ pub enum DeckTarget {
     Phones,
     Brake,
     Quantize,
+    Slip,
     KeyLock,
     FlipRecord,
     FlipPlay,
@@ -48,6 +49,7 @@ pub enum Target {
     Crossfader,
     Master,
     Headphones,
+    CueMix,
     Browse,
     Focus,
     Expand,
@@ -66,6 +68,7 @@ impl DeckTarget {
             T::Phones,
             T::Brake,
             T::Quantize,
+            T::Slip,
             T::KeyLock,
             T::FlipRecord,
             T::FlipPlay,
@@ -102,6 +105,7 @@ impl Target {
             Self::Crossfader,
             Self::Master,
             Self::Headphones,
+            Self::CueMix,
             Self::Browse,
             Self::Focus,
             Self::Expand,
@@ -134,6 +138,7 @@ impl Target {
             Self::Crossfader
                 | Self::Master
                 | Self::Headphones
+                | Self::CueMix
                 | Self::Deck(_, T::Volume | T::Tempo | T::Gain | T::High | T::Low | T::Filter)
         )
     }
@@ -155,6 +160,7 @@ impl Target {
             T::Phones => deck.pfl.get(),
             T::Brake => deck.braking.get(),
             T::Quantize => deck.quantize.get() > 0.0,
+            T::Slip => deck.slip.get(),
             T::KeyLock => deck.key_lock.get(),
             T::FlipRecord => deck.flip_mode() == FlipMode::Recording,
             T::FlipPlay => deck.flip_mode() == FlipMode::Playing,
@@ -193,6 +199,7 @@ impl Target {
             T::Phones => C::Pfl,
             T::Brake => C::Brake,
             T::Quantize => C::Quantize(if deck.quantize.get() > 0.0 { 0.0 } else { 1.0 }),
+            T::Slip => C::Slip(!deck.slip.get()),
             T::KeyLock => C::KeyLock(!deck.key_lock.get()),
             T::FlipRecord => C::FlipRecord,
             T::FlipPlay => C::FlipPlay,
@@ -458,6 +465,7 @@ impl Hands {
             Target::Crossfader => Command::Crossfader(settle(x)),
             Target::Master => Command::Master(x),
             Target::Headphones => Command::Phones(x),
+            Target::CueMix => Command::CueMix(x),
             Target::Deck(d, target) if Target::Deck(d, target).slides() => Command::Deck(
                 d,
                 match target {

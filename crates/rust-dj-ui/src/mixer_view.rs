@@ -6,7 +6,7 @@ use crate::theme::Palette;
 use crate::widgets::{self, Pad};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2, vec2};
 use rust_dj_core::controller::{PadMode, Panel};
-use rust_dj_core::engine::{Command, DECKS, DeckCommand as C, Remote, SAMPLES};
+use rust_dj_core::engine::{Command, DECKS, DeckCommand as C, Remote, SAMPLES, SampleMode};
 
 pub const WIDTH: f32 = 250.0;
 /// From one row of knobs to the next, and from the last one to the crossfader.
@@ -49,7 +49,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     if let Some(v) = moved {
         remote.deck(d, C::Volume(v));
     }
-    let place = Rect::from_center_size(cell(area, fader, 3).center(), vec2(52.0, 24.0));
+    let place = Rect::from_center_size(cell(area, fader, 3).center_top() + vec2(0.0, 12.0), vec2(52.0, 24.0));
     let pfl = widgets::at(ui, place, layout, |ui| {
         let (color, on) = (p.tint("amber"), state.pfl.get());
         let pad = Pad::new("", color, on).show(ui, place.size());
@@ -89,6 +89,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
             remote.send(command(v));
         }
     }
+    cue_mix(ui, p, remote, area);
     let levels = [&state.decks[0].level, &state.level, &state.decks[1].level];
     for (level, x) in levels.into_iter().zip([-10.0, 0.0, 10.0]) {
         let size = vec2(6.0, ROW * 2.0 - GAP);
@@ -121,6 +122,85 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     if let Some(v) = moved {
         remote.send(Command::Crossfader(v));
     }
+}
+
+/// What the headphones play, under their buttons.
+fn cue_mix(ui: &mut egui::Ui, p: &Palette, remote: &Remote, area: Rect) {
+    const SPLIT: f32 = 38.0;
+    let state = &remote.state;
+    let layout = Layout::top_down(Align::Center);
+    let (left, right) = (cell(area, 1, 3).center().x - 26.0, cell(area, 2, 3).center().x + 26.0);
+    let top = cell(area, 1, 3).top() + 30.0;
+    let split = state.split_cue.get();
+    let row = Rect::from_min_max(pos2(left, top), pos2(right - SPLIT - GAP, top + 16.0));
+    let help = t("Headphones: cue or mix", "Auriculares: cue o mezcla");
+    let moved = widgets::at(ui, row, layout, |ui| {
+        if split {
+            ui.disable();
+        }
+        widgets::fader(ui, p, help, state.cue_mix.get(), 0.0, row.size(), 0)
+    });
+    if let Some(v) = moved {
+        remote.send(Command::CueMix(v));
+    }
+    let painter = ui.painter();
+    for (x, align, text) in [
+        (row.left(), Align2::LEFT_TOP, "CUE"),
+        (row.right(), Align2::RIGHT_TOP, "MIX"),
+    ] {
+        painter.text(pos2(x, row.bottom()), align, text, FontId::proportional(9.0), p.muted);
+    }
+    let place = Rect::from_min_size(pos2(right - SPLIT, top - 2.0), vec2(SPLIT, 20.0));
+    let pad = widgets::at(ui, place, layout, |ui| {
+        Pad::new("SPLIT", p.tint("amber"), split).soft().show(ui, place.size())
+    });
+    let pad = pad.on_hover_text(t(
+        "Headphones: the cue in the left ear and the mix in the right one",
+        "Auriculares: el cue en el oído izquierdo y la mezcla en el derecho",
+    ));
+    if pad.clicked() {
+        remote.send(Command::SplitCue(!split));
+    }
+}
+
+/// How a sample plays, in one line of text.
+pub fn sample_text(m: &SampleMode) -> String {
+    format!("{} {} {} {}", m.volume, m.looped, m.sync, m.phones)
+}
+
+pub fn parse_sample(text: &str) -> Option<SampleMode> {
+    let parts: Vec<_> = text.split(' ').collect();
+    let [volume, looped, sync, phones] = parts[..] else {
+        return None;
+    };
+    Some(SampleMode {
+        volume: volume.parse().ok()?,
+        looped: looped.parse().ok()?,
+        sync: sync.parse().ok()?,
+        phones: phones.parse().ok()?,
+    })
+}
+
+fn sample_menu(ui: &mut egui::Ui, remote: &Remote, i: usize) {
+    let old = remote.state.sample_mode(i);
+    let mut new = old;
+    let mut volume = old.volume * 100.0;
+    let slider = egui::Slider::new(&mut volume, 0.0..=100.0)
+        .fixed_decimals(0)
+        .suffix(" %");
+    if ui.add(slider.text(t("Volume", "Volumen"))).changed() {
+        new.volume = volume / 100.0;
+    }
+    ui.checkbox(&mut new.looped, "Loop");
+    ui.checkbox(&mut new.sync, t("On the beat", "A ritmo")).on_hover_text(t(
+        "Waits for the next beat. A loop also follows the tempo",
+        "Espera al siguiente beat. Un loop también sigue el tempo",
+    ));
+    ui.checkbox(&mut new.phones, t("Only in the headphones", "Solo en los auriculares"));
+    if new != old {
+        remote.send(Command::SampleMode(i, new));
+    }
+    ui.separator();
 }
 
 pub enum SampleAction {
@@ -169,17 +249,23 @@ pub fn sampler(
                 pad.on_hover_text(t("Load a sample", "Cargar un sample"));
                 continue;
             }
-            pad.context_menu(|ui| {
-                if ui.button(t("Stop", "Parar")).clicked() {
-                    remote.send(Command::StopSample(i));
-                }
-                if ui.button(t("Change file", "Cambiar archivo")).clicked() {
-                    action = Some(SampleAction::Pick(i));
-                }
-                if ui.button(t("Remove", "Quitar")).clicked() {
-                    action = Some(SampleAction::Clear(i));
-                }
-            });
+            egui::Popup::context_menu(&pad)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    sample_menu(ui, remote, i);
+                    if ui.button(t("Stop", "Parar")).clicked() {
+                        remote.send(Command::StopSample(i));
+                        ui.close();
+                    }
+                    if ui.button(t("Change file", "Cambiar archivo")).clicked() {
+                        action = Some(SampleAction::Pick(i));
+                        ui.close();
+                    }
+                    if ui.button(t("Remove", "Quitar")).clicked() {
+                        action = Some(SampleAction::Clear(i));
+                        ui.close();
+                    }
+                });
         }
         for (d, row) in rows.into_iter().enumerate() {
             if panel.pads(d) == Some(PadMode::Sampler) {
@@ -188,4 +274,21 @@ pub fn sampler(
         }
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_settings_round_trip() {
+        let mode = SampleMode {
+            volume: 0.35,
+            looped: true,
+            sync: false,
+            phones: true,
+        };
+        assert_eq!(parse_sample(&sample_text(&mode)), Some(mode));
+        assert_eq!(parse_sample(""), None);
+    }
 }

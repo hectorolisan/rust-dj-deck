@@ -36,8 +36,11 @@ commands through `Remote` and read the same state, so neither talks to the other
   slow with numbers close to 0.
 - The interface only draws when something moves (`State::moving`), a command is on its way (`Remote::pending`) or someone calls `Remote::wake`: `send`,
   the controller, the jobs and the video do. Otherwise `logic` runs twice per second, so what changes by itself on screen needs one of those.
+- The echo and the reverb of a deck come after its fader and the crossfader (`Fx::run`), and the crusher before (`Fx::crush`). What goes to the effects and
+  the rest are two sounds until then, each with its `Strip` (EQ and filter).
 - `deck.rs`: `Audio` is a track in memory, in 16 bits and lowered if it goes past full scale. Position in seconds, resampled as it plays; pitch follows speed unless there is a key lock or shift (`stretch.rs`, WSOLA over the track in memory). `Motor` is the vinyl brake and spin-up: a
-  per-sample ramp (`Ramp`) over the speed. Jumps crossfade. Stems replace the track sample by sample, in the order drums, bass, melody, vocals.
+  per-sample ramp (`Ramp`) over the speed. Jumps crossfade. Stems replace the track sample by sample, in the order drums, bass, melody, vocals. With `slip`, `under`
+  is where the track goes on while a loop, a held hot cue or the hand moves it: `dive` starts it and `surface` comes back.
 - `output.rs`: the default device of the system unless one is chosen. The engine lives in `Arc<Mutex>` and survives a change of
   device; `lost()` is true when the stream dies or the system default changes, and the app calls `switch`. Exactly 4 channels means headphones on 3-4
   (`has_phones`); more are speakers of a home theater. The sound card of the board applies its MASTER and HEADPHONES knobs itself: with it as output
