@@ -78,6 +78,7 @@ impl App {
         {
             panel.set_tempo_range(range);
         }
+        panel.set_tempo_reverse(library.setting("tempo_reverse") == "true");
         for deck in 0..DECKS {
             if let Some(motor) = deck_view::parse_motor(&library.setting(&format!("motor.{deck}"))) {
                 remote.deck(deck, DeckCommand::Motor(motor));
@@ -356,6 +357,18 @@ impl App {
             if range != old {
                 self.panel.set_tempo_range(range);
                 let saved = self.library.set_setting("tempo_range", &range.to_string());
+                self.check(saved);
+            }
+            let old = self.panel.tempo_reverse();
+            let mut reverse = old;
+            let options = [
+                (false, t("Up is faster", "Subir acelera")),
+                (true, t("Down is faster", "Bajar acelera")),
+            ];
+            settings::choice(ui, p, t("Tempo fader", "Fader de tempo"), &options, &mut reverse);
+            if reverse != old {
+                self.panel.set_tempo_reverse(reverse);
+                let saved = self.library.set_setting("tempo_reverse", &reverse.to_string());
                 self.check(saved);
             }
             let old = self.jobs.stems_on_load.load(Relaxed);

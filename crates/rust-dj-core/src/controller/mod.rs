@@ -34,6 +34,8 @@ pub enum Event {
 pub struct Panel {
     /// Reach of the tempo fader, in percent.
     tempo_range: AtomicU32,
+    /// Down is faster, like on a turntable.
+    tempo_reverse: AtomicBool,
     assist: AtomicBool,
 }
 
@@ -43,6 +45,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
+            tempo_reverse: AtomicBool::new(false),
             assist: AtomicBool::new(false),
         }
     }
@@ -56,6 +59,33 @@ impl Panel {
 
     pub fn set_tempo_range(&self, percent: u32) {
         self.tempo_range.store(percent, Relaxed);
+    }
+
+    pub fn tempo_reverse(&self) -> bool {
+        self.tempo_reverse.load(Relaxed)
+    }
+
+    pub fn set_tempo_reverse(&self, on: bool) {
+        self.tempo_reverse.store(on, Relaxed);
+    }
+
+    /// What the tempo changes from the middle of the fader to its top.
+    fn tempo_span(&self) -> f64 {
+        if self.tempo_reverse() {
+            -self.tempo_range()
+        } else {
+            self.tempo_range()
+        }
+    }
+
+    /// Tempo for a fader from 0, down, to 1, up.
+    pub fn tempo(&self, fader: f64) -> f64 {
+        1.0 + (fader * 2.0 - 1.0) * self.tempo_span()
+    }
+
+    /// Place of the fader for a tempo.
+    pub fn tempo_fader(&self, tempo: f64) -> f64 {
+        (0.5 + (tempo - 1.0) / self.tempo_span() / 2.0).clamp(0.0, 1.0)
     }
 
     pub fn assist(&self) -> bool {

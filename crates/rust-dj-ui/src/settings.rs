@@ -12,7 +12,7 @@ pub const WIDTH: f32 = 380.0;
 const CONTROL: f32 = 224.0;
 /// Names of devices are long.
 const DEVICE: f32 = 270.0;
-const ROW: f32 = 30.0;
+const ROW: f32 = 28.0;
 
 /// Titled card. The hint says what it is for.
 pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str, hint: &str, add: impl FnOnce(&mut egui::Ui)) {

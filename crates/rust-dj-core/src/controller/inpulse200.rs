@@ -44,29 +44,32 @@ pub struct Mapper {
 struct Tempo {
     fader: Option<f64>,
     sent: Option<(f64, Instant)>,
-    range: f64,
+    /// Tempo at the top, which changes with the settings.
+    top: f64,
 }
 
 /// The engine shows a new tempo after a block of audio.
 const TEMPO_LAG: Duration = Duration::from_millis(100);
 
 impl Tempo {
-    fn moved(&mut self, fader: f64, range: f64, now: f64, at: Instant) -> bool {
-        let last = self.fader.replace(fader);
-        let ours = self.range == range
+    /// The new tempo, if the fader has the deck. `now` is the tempo of the deck.
+    fn moved(&mut self, fader: f64, panel: &Panel, now: f64, at: Instant) -> Option<f64> {
+        let last = self.fader.replace(fader).map(|last| panel.tempo(last));
+        let (tempo, top) = (panel.tempo(fader), panel.tempo(1.0));
+        let ours = self.top == top
             && self
                 .sent
                 .is_some_and(|(sent, when)| at - when < TEMPO_LAG || (sent - now).abs() < 1e-6);
         let met = last.is_none_or(|last| {
-            let slack = range * 0.01;
-            (last.min(fader) - slack..=last.max(fader) + slack).contains(&now)
+            let slack = panel.tempo_range() * 0.01;
+            (last.min(tempo) - slack..=last.max(tempo) + slack).contains(&now)
         });
-        let take = ours || met;
-        if take {
-            self.sent = Some((fader, at));
-            self.range = range;
+        if !ours && !met {
+            return None;
         }
-        take
+        self.sent = Some((tempo, at));
+        self.top = top;
+        Some(tempo)
     }
 }
 
@@ -239,14 +242,8 @@ impl Mapper {
             0x04 => C::Eq(1, knob),
             0x05 => C::Trim(knob),
             0x08 => {
-                let range = panel.tempo_range();
-                let tempo = 1.0 + (f64::from(knob) * 2.0 - 1.0) * range;
-                let deck = &state.decks[d];
-                let take = self.tempo[d].moved(tempo, range, deck.tempo.get(), at);
-                if !take {
-                    return None;
-                }
-                C::Tempo(tempo)
+                let now = state.decks[d].tempo.get();
+                C::Tempo(self.tempo[d].moved(f64::from(knob), panel, now, at)?)
             }
             _ => return None,
         };
@@ -270,6 +267,12 @@ impl Mapper {
             let [forward, back, slower, faster] = guide(deck, &state.decks[1 - d]);
             light(0x91 + n, 0x1C, forward);
             light(0x91 + n, 0x1D, back);
+            // They point at the way to move the fader.
+            let (slower, faster) = if panel.tempo_reverse() {
+                (faster, slower)
+            } else {
+                (slower, faster)
+            };
             light(0x91 + n, 0x1E, slower);
             light(0x91 + n, 0x1F, faster);
             for (pad, &stem) in PAD_STEMS.iter().enumerate() {
@@ -497,6 +500,35 @@ mod tests {
             b.knob(0xB2, 0x08, value);
         }
         assert!((b.deck(1).tempo.get() - 1.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tempo_fader_can_be_reversed() {
+        let mut b = Board::new();
+        b.knob(0xB1, 0x08, 16_383);
+        b.run(20);
+        let tempo = b.deck(0).tempo.get();
+        assert!((tempo - 1.08).abs() < 1e-6 && b.panel.tempo_fader(tempo) > 0.999);
+        b.panel.set_tempo_reverse(true);
+        assert!(b.panel.tempo_fader(tempo) < 0.001);
+        // The deck keeps its tempo until the fader goes through it.
+        b.knob(0xB1, 0x08, 16_000);
+        b.run(20);
+        assert_eq!(b.deck(0).tempo.get(), tempo);
+        b.knob(0xB1, 0x08, 0);
+        b.run(20);
+        b.knob(0xB1, 0x08, 12_287);
+        assert!((b.deck(0).tempo.get() - 0.96).abs() < 1e-4);
+    }
+
+    #[test]
+    fn new_tempo_range_does_not_jump() {
+        let mut b = Board::new();
+        b.knob(0xB1, 0x08, 16_383);
+        b.run(20);
+        b.panel.set_tempo_range(50);
+        b.knob(0xB1, 0x08, 16_300);
+        assert!((b.deck(0).tempo.get() - 1.08).abs() < 1e-6);
     }
 
     #[test]

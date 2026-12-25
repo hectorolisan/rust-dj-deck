@@ -473,8 +473,7 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, GAP);
         let range = panel.tempo_range();
-        // Down is faster, like on a turntable.
-        let value = (0.5 - (state.tempo.get() - 1.0) / range / 2.0).clamp(0.0, 1.0) as f32;
+        let value = panel.tempo_fader(state.tempo.get()) as f32;
         let (rect, _) = ui.allocate_exact_size(vec2(TEMPO, 12.0), Sense::hover());
         ui.painter().text(
             rect.center(),
@@ -485,7 +484,7 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
         );
         let size = vec2(TEMPO, ROWS - 12.0 - GAP);
         if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size) {
-            send(C::Tempo(1.0 + (0.5 - f64::from(v)) * 2.0 * range));
+            send(C::Tempo(panel.tempo(f64::from(v))));
         }
     });
 }
