@@ -91,7 +91,7 @@ It needs no setup. Every control works, and the lights follow the software.
 | SYNC | Match the other deck (right click on screen: Beat, Tempo or Smart) | Original tempo |
 | LOOP | 4-beat loop on / off | Vinyl mode on / off (starts on) |
 | 1/2, X2 | Halve or double the loop | Loop in, loop out |
-| Headphones | Cue the deck | Vinyl brake |
+| Headphones | Cue the deck | KEY: keep the key when the tempo changes |
 | Wheel | Bend the pitch, scratch from the top in vinyl mode | Move fast through the track |
 | Browser knob | Move through the list; press to switch between tracks and playlists | Jump 10 tracks; press to expand the library |
 | MASTER, HEADPHONES | Volume of the output and of the headphones | |

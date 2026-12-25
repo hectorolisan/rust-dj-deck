@@ -212,7 +212,7 @@ impl Mapper {
             (true, 0x09) => deck(C::LoopIn),
             (true, 0x0A) => deck(C::LoopOut),
             (false, 0x0C) => deck(C::Pfl),
-            (true, 0x0C) => deck(C::Brake),
+            (true, 0x0C) => deck(C::KeyLock(!state.decks[d].key_lock.get())),
             (false, 0x0D) => act(Action::App(Event::Load(d))),
             (true, 0x0D) => act(Action::App(Event::Unload(d))),
             _ => {}
@@ -270,7 +270,7 @@ impl Mapper {
             light(0x91 + n, 0x03, deck.looping.get());
             light(0x94 + n, 0x03, self.vinyl[d]);
             light(0x91 + n, 0x0C, deck.pfl.get());
-            light(0x94 + n, 0x0C, deck.braking.get());
+            light(0x94 + n, 0x0C, deck.key_lock.get());
             let [forward, back, slower, faster] = guide(deck, &state.decks[1 - d]);
             light(0x91 + n, 0x1C, forward);
             light(0x91 + n, 0x1D, back);
@@ -611,15 +611,13 @@ mod tests {
     }
 
     #[test]
-    fn shift_and_headphones_brake() {
+    fn shift_and_headphones_lock_the_key() {
         let mut b = Board::new();
-        b.press(0x92, 0x07);
-        b.run(50);
         b.press(0x95, 0x0C);
-        assert!(b.deck(1).braking.get() && b.lit(0x95, 0x0C));
-        assert!(!b.deck(1).pfl.get());
-        b.press(0x92, 0x07);
-        assert!(b.deck(1).playing.get() && !b.deck(1).braking.get());
+        assert!(b.deck(1).key_lock.get() && b.lit(0x95, 0x0C));
+        assert!(!b.deck(0).key_lock.get() && !b.deck(1).pfl.get());
+        b.press(0x95, 0x0C);
+        assert!(!b.deck(1).key_lock.get() && !b.lit(0x95, 0x0C));
     }
 
     #[test]
