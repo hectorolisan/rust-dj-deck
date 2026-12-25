@@ -34,8 +34,7 @@ pub enum Sort {
 }
 
 /// Columns that can be hidden, in the order of the table.
-pub const COLUMNS: [Sort; 7] = [
-    Sort::Manual,
+pub const COLUMNS: [Sort; 6] = [
     Sort::Artist,
     Sort::Genre,
     Sort::Year,
@@ -73,18 +72,15 @@ impl Sort {
     }
 }
 
-/// The columns that are on, and the title and the time, which always are.
-fn columns(on: [bool; COLUMNS.len()], ordered: bool, roomy: bool) -> Vec<Sort> {
+/// The columns that are on, and the place, the title and the time, which always are.
+fn columns(on: [bool; COLUMNS.len()], roomy: bool) -> Vec<Sort> {
     let fits = |c: &Sort| match c {
-        Sort::Manual => ordered,
         Sort::Genre | Sort::Year | Sort::Rating => roomy,
         _ => true,
     };
     let chosen = COLUMNS.into_iter().zip(on).filter(|(_, on)| *on).map(|(c, _)| c);
-    let mut all: Vec<Sort> = chosen.filter(fits).collect();
-    all.insert(usize::from(all.first() == Some(&Sort::Manual)), Sort::Title);
-    all.push(Sort::Time);
-    all
+    let fixed = [Sort::Manual, Sort::Title].into_iter();
+    fixed.chain(chosen.filter(fits)).chain([Sort::Time]).collect()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,6 +219,12 @@ fn order(rows: &[Row], folded: &[[String; 3]], members: &[i64], shown: &mut [usi
         };
         if down { words.reverse() } else { words }
     });
+}
+
+/// Scroll that leaves a row in the middle, without going past the ends of the list: egui does not stop there by itself.
+fn centered(at: usize, rows: usize, row: f32, view: f32) -> f32 {
+    let last = (rows as f32 * row - view).max(0.0);
+    (at as f32 * row - view / 2.0).clamp(0.0, last)
 }
 
 impl LibraryView {
@@ -494,7 +496,7 @@ impl LibraryView {
         let mut result = Ok(());
         let mut action = None;
         let room = ui.available_width();
-        let columns = columns(on, self.shelf != Shelf::All, room > 800.0);
+        let columns = columns(on, room > 800.0);
         let free = room - 10.0 - columns.iter().map(|c| c.width()).sum::<f32>();
         let title = if columns.contains(&Sort::Artist) { 0.58 } else { 1.0 };
         let columns: Vec<(Sort, f32)> = columns
@@ -511,8 +513,8 @@ impl LibraryView {
         let mut scroll = egui::ScrollArea::vertical().id_salt("tracks").auto_shrink(false);
         if std::mem::take(&mut self.reveal) {
             let at = self.shown.iter().position(|&i| Some(self.rows[i].id) == self.selected);
-            let middle = ui.available_height() / 2.0;
-            scroll = scroll.vertical_scroll_offset((at.unwrap_or(0) as f32 * ROW - middle).max(0.0));
+            let offset = centered(at.unwrap_or(0), self.shown.len(), ROW, ui.available_height());
+            scroll = scroll.vertical_scroll_offset(offset);
         }
         let mut changed = false;
         // From where to where a track of the playlist goes.
@@ -845,13 +847,29 @@ mod tests {
     }
 
     #[test]
-    fn title_and_time_are_always_there() {
-        let all = columns([true; COLUMNS.len()], true, true);
+    fn some_columns_are_always_there() {
+        let all = columns([true; COLUMNS.len()], true);
         assert!(all.len() == 9 && all[..3] == [Sort::Manual, Sort::Title, Sort::Artist]);
-        assert!(columns([false; COLUMNS.len()], true, true) == [Sort::Title, Sort::Time]);
-        // Only what has an order shows it, and only what fits is there.
-        let few = [Sort::Title, Sort::Artist, Sort::Bpm, Sort::Key, Sort::Time];
-        assert!(columns([true; COLUMNS.len()], false, false) == few);
+        assert!(columns([false; COLUMNS.len()], true) == [Sort::Manual, Sort::Title, Sort::Time]);
+        // Only what fits is there.
+        let few = [
+            Sort::Manual,
+            Sort::Title,
+            Sort::Artist,
+            Sort::Bpm,
+            Sort::Key,
+            Sort::Time,
+        ];
+        assert!(columns([true; COLUMNS.len()], false) == few);
+    }
+
+    #[test]
+    fn list_stops_at_its_ends() {
+        // All of them fit: it stays where it is.
+        assert_eq!(centered(6, 7, 30.0, 240.0), 0.0);
+        assert_eq!(centered(2, 100, 30.0, 240.0), 0.0);
+        assert_eq!(centered(50, 100, 30.0, 240.0), 1380.0);
+        assert_eq!(centered(99, 100, 30.0, 240.0), 2760.0);
     }
 
     #[test]

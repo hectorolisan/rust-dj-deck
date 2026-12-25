@@ -133,7 +133,7 @@ impl Default for Shown {
 
 impl Shown {
     /// The pads, the loops, the horizontal waveforms and the columns: the rest is for who turns it on.
-    const START: &str = "110000010000001111111";
+    const START: &str = "11000001000000111111";
 
     pub fn parse(text: &str) -> Self {
         let on = |i: usize| text.as_bytes().get(i).or(Self::START.as_bytes().get(i)) == Some(&b'1');
