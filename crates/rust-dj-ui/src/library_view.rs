@@ -171,6 +171,12 @@ fn order(rows: &[Row], folded: &[[String; 3]], members: &[i64], shown: &mut [usi
     });
 }
 
+/// Scroll that leaves a row in the middle, without going past the ends of the list: egui does not stop there by itself.
+fn centered(at: usize, rows: usize, row: f32, view: f32) -> f32 {
+    let last = (rows as f32 * row - view).max(0.0);
+    (at as f32 * row - view / 2.0).clamp(0.0, last)
+}
+
 impl LibraryView {
     pub fn new() -> Self {
         Self {
@@ -466,8 +472,8 @@ impl LibraryView {
         let mut scroll = egui::ScrollArea::vertical().id_salt("tracks").auto_shrink(false);
         if std::mem::take(&mut self.reveal) {
             let at = self.shown.iter().position(|&i| Some(self.rows[i].id) == self.selected);
-            let middle = ui.available_height() / 2.0;
-            scroll = scroll.vertical_scroll_offset((at.unwrap_or(0) as f32 * ROW - middle).max(0.0));
+            let offset = centered(at.unwrap_or(0), self.shown.len(), ROW, ui.available_height());
+            scroll = scroll.vertical_scroll_offset(offset);
         }
         let mut changed = false;
         // From where to where a track of the playlist goes.
@@ -796,6 +802,15 @@ mod tests {
         assert!(v.shelf == Shelf::List(9) && v.sort.0 == Sort::Manual);
         v.control(Event::Browse(-2));
         assert!(v.shelf == Shelf::All && v.sort.0 == Sort::Artist);
+    }
+
+    #[test]
+    fn list_stops_at_its_ends() {
+        // All of them fit: it stays where it is.
+        assert_eq!(centered(6, 7, 30.0, 240.0), 0.0);
+        assert_eq!(centered(2, 100, 30.0, 240.0), 0.0);
+        assert_eq!(centered(50, 100, 30.0, 240.0), 1380.0);
+        assert_eq!(centered(99, 100, 30.0, 240.0), 2760.0);
     }
 
     #[test]
