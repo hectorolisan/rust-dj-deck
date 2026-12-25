@@ -43,10 +43,28 @@ impl PadMode {
     const ALL: [Self; 4] = [Self::HotCue, Self::Stems, Self::Fx, Self::Sampler];
 }
 
+/// What the pads do in the HOT CUE mode of the board.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bank {
+    Cues,
+    Jump,
+    Slicer,
+    Loops,
+}
+
+impl Bank {
+    pub const ALL: [Self; 4] = [Self::Cues, Self::Jump, Self::Slicer, Self::Loops];
+}
+
+/// Beats that each pad jumps, and how many times more with SHIFT.
+pub const JUMPS: [f64; 4] = [-4.0, -1.0, 1.0, 4.0];
+pub const FAR: f64 = 8.0;
+
 /// What the interface and the board tell each other, apart from the engine.
 pub struct Panel {
     /// Pad mode of each deck. The board only tells it when it changes, so it is not known at first.
     pads: [AtomicU32; DECKS],
+    banks: [AtomicU32; DECKS],
     /// Reach of the tempo fader, in percent.
     tempo_range: AtomicU32,
     /// Down is faster, like on a turntable.
@@ -60,6 +78,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             pads: [const { AtomicU32::new(u32::MAX) }; DECKS],
+            banks: Default::default(),
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
             tempo_reverse: AtomicBool::new(true),
             assist: AtomicBool::new(false),
@@ -74,6 +93,14 @@ impl Panel {
 
     fn set_pads(&self, deck: usize, mode: Option<PadMode>) {
         self.pads[deck].store(mode.map_or(u32::MAX, |m| m as u32), Relaxed);
+    }
+
+    pub fn bank(&self, deck: usize) -> Bank {
+        Bank::ALL[self.banks[deck].load(Relaxed) as usize]
+    }
+
+    pub fn set_bank(&self, deck: usize, bank: Bank) {
+        self.banks[deck].store(bank as u32, Relaxed);
     }
 
     /// As a fraction of the speed.

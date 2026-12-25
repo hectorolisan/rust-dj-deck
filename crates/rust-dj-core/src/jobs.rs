@@ -156,6 +156,7 @@ impl Jobs {
             audio,
             grid: row.grid,
             cues: self.library.cues(id)?,
+            loops: self.library.loops(id)?,
         });
         if self.loads[deck].load(SeqCst) != ticket {
             return Ok(());

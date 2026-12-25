@@ -9,8 +9,8 @@ use eframe::egui::{
 };
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Column, Key, tap_bpm};
-use rust_dj_core::controller::{PAD_STEMS, PadMode, Panel, next_target};
-use rust_dj_core::deck::{Curve, Grid, HOT_CUES, MAX_GRID, MIN_GRID, Motor, STEMS};
+use rust_dj_core::controller::{Bank, FAR, JUMPS, PAD_STEMS, PadMode, Panel, next_target};
+use rust_dj_core::deck::{Bounds, Curve, Grid, HOT_CUES, LOOPS, MAX_GRID, MIN_GRID, Motor, STEMS};
 use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
@@ -22,10 +22,12 @@ pub const GAP: f32 = 6.0;
 /// Width of the tempo fader.
 const TEMPO: f32 = 44.0;
 /// Height of the transport, and of the rows under it.
-const TRANSPORT: f32 = 52.0;
-const ROW: f32 = 40.0;
+const TRANSPORT: f32 = 40.0;
+const ROW: f32 = 36.0;
 /// Rows from the transport down, with their gaps.
-const ROWS: f32 = TRANSPORT + 4.0 * (ROW + GAP);
+const ROWS: f32 = TRANSPORT + 4.0 * (ROW + GAP) + BANKS + GAP;
+/// Selector of what the first row of pads does.
+const BANKS: f32 = 22.0;
 /// The same for both decks and the mixer, with a track or without it.
 pub const HEIGHT: f32 = 40.0 + 34.0 + 2.0 * GAP + ROWS;
 
@@ -52,9 +54,9 @@ pub struct Loaded {
     pub key: Option<Key>,
     pub wave: Vec<Column>,
     pub overview: Vec<Column>,
-    cues: [Option<f64>; HOT_CUES],
+    marks: Marks,
     /// Cues seen in the last frame, not saved yet.
-    changed: Option<[Option<f64>; HOT_CUES]>,
+    changed: Option<Marks>,
 }
 
 impl Loaded {
@@ -68,11 +70,14 @@ impl Loaded {
             key: row.key,
             overview: wave::overview(&wave),
             wave,
-            cues: library.cues(id)?,
+            marks: (library.cues(id)?, library.loops(id)?),
             changed: None,
         })
     }
 }
+
+/// Hot cues and saved loops of a track.
+type Marks = ([Option<f64>; HOT_CUES], [Option<Bounds>; LOOPS]);
 
 #[derive(Default)]
 pub struct DeckView {
@@ -119,17 +124,25 @@ impl DeckView {
         let Some(loaded) = &mut self.loaded else {
             return Ok(());
         };
-        let cues = std::array::from_fn(|i| state.cue(i));
-        if cues == loaded.cues {
+        let marks: Marks = (
+            std::array::from_fn(|i| state.cue(i)),
+            std::array::from_fn(|i| state.saved_loop(i)),
+        );
+        if marks == loaded.marks {
             loaded.changed = None;
-        } else if loaded.changed.replace(cues) == Some(cues) {
+        } else if loaded.changed.replace(marks) == Some(marks) {
             // Seen twice: not a glimpse of a track being replaced.
-            for (slot, cue) in cues.iter().enumerate() {
-                if *cue != loaded.cues[slot] {
+            for (slot, cue) in marks.0.iter().enumerate() {
+                if *cue != loaded.marks.0[slot] {
                     library.set_cue(loaded.id, slot, *cue)?;
                 }
             }
-            loaded.cues = cues;
+            for (slot, bounds) in marks.1.iter().enumerate() {
+                if *bounds != loaded.marks.1[slot] {
+                    library.set_loop(loaded.id, slot, *bounds)?;
+                }
+            }
+            loaded.marks = marks;
         }
         Ok(())
     }
@@ -293,8 +306,9 @@ impl DeckView {
                 ui.set_width(ui.available_width() - TEMPO - GAP);
                 transport(ui, p, remote, deck, color);
                 loops(ui, p, state, &send);
+                banks(ui, p, state, panel, deck, &send);
                 let rows = [
-                    (PadMode::HotCue, hot_cues(ui, p, state, &send)),
+                    (PadMode::HotCue, bank(ui, p, state, panel.bank(deck), &send)),
                     (PadMode::Stems, stems(ui, p, state, jobs, &send)),
                     (PadMode::Fx, effects(ui, p, state, &send)),
                 ];
@@ -459,6 +473,115 @@ fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
             }
         }
     });
+}
+
+/// What the first row of pads does, and what the beats are rounded to.
+fn banks(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, deck: usize, send: &impl Fn(C)) {
+    const QUANTIZE: f32 = 46.0;
+    ui.horizontal(|ui| {
+        let mut bank = panel.bank(deck);
+        let options = [
+            (Bank::Cues, "Cues"),
+            (Bank::Jump, t("Jump", "Saltos")),
+            (Bank::Slicer, "Slicer"),
+            (Bank::Loops, "Loops"),
+        ];
+        let width = ui.available_width() - QUANTIZE - GAP;
+        widgets::segments(ui, p, &format!("bank {deck}"), &options, &mut bank, width);
+        panel.set_bank(deck, bank);
+        let beats = state.quantize.get();
+        let text = if beats > 0.0 {
+            format!("Q {}", widgets::beats(beats))
+        } else {
+            "Q".into()
+        };
+        let quantize = Pad::new(&text, p.tint("yellow"), beats > 0.0)
+            .soft()
+            .show(ui, vec2(QUANTIZE, BANKS));
+        let quantize = quantize.on_hover_text(t(
+            "Quantize: cues, loops and jumps on the beat. Right click: how much",
+            "Quantize: cues, loops y saltos a ritmo. Clic derecho: cuánto",
+        ));
+        if quantize.clicked() {
+            send(C::Quantize(if beats > 0.0 { 0.0 } else { 1.0 }));
+        }
+        quantize.context_menu(|ui| {
+            for option in [0.25, 0.5, 1.0, 4.0] {
+                let name = if option > 1.0 { "beats" } else { "beat" };
+                let text = format!("{} {name}", widgets::beats(option));
+                if ui.radio(beats == option, text).clicked() {
+                    send(C::Quantize(option));
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
+fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, send: &impl Fn(C)) -> Rect {
+    if bank == Bank::Cues {
+        return hot_cues(ui, p, state, send);
+    }
+    ui.horizontal(|ui| {
+        let size = cell(ui, LOOPS, ROW);
+        let ready = state.grid().is_some();
+        for (i, jump) in JUMPS.into_iter().enumerate() {
+            let slot = (i + 1).to_string();
+            match bank {
+                Bank::Jump => {
+                    let text = format!("{jump:+}");
+                    let pad = Pad::new(&text, p.tint("sky"), false)
+                        .enabled(ready)
+                        .show(ui, size)
+                        .on_hover_text(t(
+                            "Beats. Right click: 8 times more",
+                            "Beats. Clic derecho: 8 veces más",
+                        ));
+                    if pad.clicked() {
+                        send(C::BeatJump(jump));
+                    }
+                    if pad.secondary_clicked() {
+                        send(C::BeatJump(jump * FAR));
+                    }
+                }
+                Bank::Slicer => {
+                    let pad = Pad::new(&slot, p.tint("violet"), state.slice() == Some(i))
+                        .enabled(ready && state.playing.get())
+                        .show(ui, size)
+                        .on_hover_text(t(
+                            "Hold: repeats this beat of the bar while the track goes on",
+                            "Mantener: repite este beat del compás mientras la canción sigue",
+                        ));
+                    held(ui, &pad, |down| send(C::Slice(i, 1.0, down)));
+                }
+                _ => {
+                    let saved = state.saved_loop(i);
+                    let note = saved.zip(state.grid()).map(|((start, end), grid)| {
+                        // Loops cut by hand are not a whole number of beats.
+                        let beats = ((end - start) / grid.beat() * 100.0).round() / 100.0;
+                        format!("{} beats", widgets::beats(beats))
+                    });
+                    let pad = Pad::new(&slot, p.tint("green"), saved.is_some())
+                        .soft()
+                        .note(note.as_deref().unwrap_or_default())
+                        .enabled(ready || saved.is_some())
+                        .show(ui, size)
+                        .on_hover_text(t(
+                            "Click: save the loop, or go to it. Right click: clear",
+                            "Clic: guardar el loop, o ir a él. Clic derecho: borrar",
+                        ));
+                    if pad.clicked() {
+                        send(C::SavedLoop(i));
+                    }
+                    if pad.secondary_clicked() {
+                        send(C::ClearLoop(i));
+                    }
+                }
+            }
+        }
+    })
+    .response
+    .rect
 }
 
 fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) -> Rect {
@@ -632,6 +755,7 @@ mod tests {
             audio,
             grid: Some(grid),
             cues: Default::default(),
+            loops: Default::default(),
         };
         remote.deck(0, C::Load(Some(Arc::new(track))));
         let state = &remote.state.decks[0];

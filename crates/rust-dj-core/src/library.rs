@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::analysis::{Analysis, Column, Key};
-use crate::deck::{Grid, HOT_CUES};
+use crate::deck::{Bounds, Grid, HOT_CUES, LOOPS};
 use crate::decode::{EXTENSIONS, Tags};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,16 @@ CREATE TABLE playlist_tracks (
     UNIQUE (playlist, track)
 );
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 1;
 ";
+
+/// Changes since the first version, in order: each one takes the library a version further.
+const CHANGES: [&str; 1] = ["CREATE TABLE loops (
+    track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    slot INTEGER NOT NULL,
+    start REAL NOT NULL,
+    end REAL NOT NULL,
+    PRIMARY KEY (track, slot)
+);"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -82,11 +90,14 @@ impl Library {
 
     fn new(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
-        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        match version {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?,
-            1 => {}
-            _ => return Err("the library was made by a newer version".into()),
+        let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let version = version as usize;
+        if version > CHANGES.len() + 1 {
+            return Err("the library was made by a newer version".into());
+        }
+        let steps = std::iter::once(SCHEMA).chain(CHANGES);
+        for (i, step) in steps.enumerate().skip(version) {
+            db.execute_batch(&format!("BEGIN; {step} PRAGMA user_version = {}; COMMIT;", i + 1))?;
         }
         Ok(Self(Mutex::new(db)))
     }
@@ -196,6 +207,33 @@ impl Library {
         match position {
             Some(at) => db.execute("INSERT OR REPLACE INTO cues VALUES (?, ?, ?)", params![id, slot, at])?,
             None => db.execute("DELETE FROM cues WHERE track = ? AND slot = ?", params![id, slot])?,
+        };
+        Ok(())
+    }
+
+    pub fn loops(&self, id: i64) -> Result<[Option<Bounds>; LOOPS]> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT slot, start, end FROM loops WHERE track = ?")?;
+        let mut loops = [None; LOOPS];
+        let rows = query.query_map([id], |r| Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?))))?;
+        for row in rows {
+            let (slot, bounds) = row?;
+            if let Some(place) = usize::try_from(slot).ok().and_then(|s| loops.get_mut(s)) {
+                *place = Some(bounds);
+            }
+        }
+        Ok(loops)
+    }
+
+    pub fn set_loop(&self, id: i64, slot: usize, bounds: Option<Bounds>) -> Result<()> {
+        let slot = slot as i64;
+        let db = self.db();
+        match bounds {
+            Some((start, end)) => db.execute(
+                "INSERT OR REPLACE INTO loops VALUES (?, ?, ?, ?)",
+                params![id, slot, start, end],
+            )?,
+            None => db.execute("DELETE FROM loops WHERE track = ? AND slot = ?", params![id, slot])?,
         };
         Ok(())
     }
@@ -311,6 +349,23 @@ mod tests {
             artist: String::new(),
         };
         l.add(Path::new(&format!("/music/{name}.mp3")), &tags).unwrap()
+    }
+
+    #[test]
+    fn loops_are_kept_and_old_libraries_get_them() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!("{SCHEMA} PRAGMA user_version = 1;")).unwrap();
+        let l = Library::new(db).unwrap();
+        let id = add(&l, "a");
+        l.set_loop(id, 1, Some((1.0, 3.0))).unwrap();
+        l.set_loop(id, 2, Some((4.0, 5.0))).unwrap();
+        l.set_loop(id, 2, None).unwrap();
+        assert_eq!(l.loops(id).unwrap(), [None, Some((1.0, 3.0)), None, None]);
+        let version: u32 = l.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version as usize, CHANGES.len() + 1);
+        // One from the future is left alone.
+        l.db().execute_batch("PRAGMA user_version = 99").unwrap();
+        assert!(Library::new(l.0.into_inner().unwrap()).is_err());
     }
 
     #[test]

@@ -41,7 +41,8 @@ commands through `Remote` and read the same state, so neither talks to the other
   (`State::board_volume`) the engine leaves both at full volume and only shows them.
 - `controller/mod.rs`: a thread that waits for the board, asks for the position of its knobs, turns MIDI into `Command`s or `Event`s
   for the app, and sends only the lights that changed. `controller/inpulse200.rs` is the mapping, a pure `Mapper` tested with raw messages.
-  Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.
+  The HOT CUE pads do what `Panel::bank` says
+  (cues, beat jump, slicer or saved loops). Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.
 - `jobs.rs`: threads for scanning, decoding, analysis and stems. Everything slow goes here. `revision()` moves when the library changes and the UI reads it again.
 - `analysis.rs`: tempo from the onset envelope, phase from the kick band, key from a chromagram, and a 3-band waveform at `WAVE_RATE`.
 - `stems.rs`: HT-Demucs through `ort` (ONNX Runtime 1.31, downloaded at build time), processor only with half of the threads. The model is

@@ -4,7 +4,7 @@ use crate::i18n::t;
 use crate::theme::Palette;
 use eframe::egui::{self, Color32, Mesh, Rect, Sense, Shape, Stroke, pos2, vec2};
 use rust_dj_core::analysis::{Column, WAVE_RATE};
-use rust_dj_core::deck::{Grid, HOT_CUES};
+use rust_dj_core::deck::{Grid, HOT_CUES, LOOPS};
 use rust_dj_core::engine::DeckState;
 
 pub const CUE_COLORS: [&str; HOT_CUES] = ["red", "orange", "yellow", "green"];
@@ -95,6 +95,10 @@ pub fn scrolling(
             left + per_px * f64::from(rect.width()),
             x_of,
         );
+    }
+    for (start, end) in (0..LOOPS).filter_map(|i| deck.saved_loop(i)) {
+        let area = Rect::from_x_y_ranges(x_of(start)..=x_of(end), rect.bottom() - 4.0..=rect.bottom());
+        painter.rect_filled(area, 1, p.tint("green"));
     }
     let mut mesh = Mesh::default();
     let colors = colors(p, color);
@@ -202,6 +206,10 @@ pub fn whole(
         if let Some(at) = deck.cue(i) {
             painter.vline(x_of(at), rect.y_range(), Stroke::new(2.0, p.tint(name)));
         }
+    }
+    for (start, end) in (0..LOOPS).filter_map(|i| deck.saved_loop(i)) {
+        let area = Rect::from_x_y_ranges(x_of(start)..=x_of(end), rect.bottom() - 3.0..=rect.bottom());
+        painter.rect_filled(area, 0, p.tint("green"));
     }
     painter.vline(x_of(position), rect.y_range(), Stroke::new(2.0, p.tint("red")));
     let to = response.interact_pointer_pos()?;
