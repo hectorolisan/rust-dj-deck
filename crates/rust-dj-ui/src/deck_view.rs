@@ -332,7 +332,7 @@ impl DeckView {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         // Rows are as high as what they hold.
         ui.spacing_mut().interact_size.y = 0.0;
-        let bpm = self.header(ui, p, state, deck).on_hover_text(t(
+        let bpm = self.header(ui, p, state, deck, panel.assist()).on_hover_text(t(
             "Click: correct the BPM and the beat",
             "Clic: corregir el BPM y el beat",
         ));
@@ -375,11 +375,16 @@ impl DeckView {
         changed
     }
 
-    /// Returns the BPM, which opens its menu.
-    fn header(&self, ui: &mut egui::Ui, p: &Palette, state: &DeckState, deck: usize) -> egui::Response {
+    /// Returns the BPM, which opens its menu. With `assist` it goes between its half and its double.
+    fn header(&self, ui: &mut egui::Ui, p: &Palette, state: &DeckState, deck: usize, assist: bool) -> egui::Response {
         let color = deck_color(p, deck);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-        let (numbers, clock) = (86.0, 78.0);
+        let bpm = state.grid().map(|g| g.bpm * state.tempo.get());
+        // A narrow deck needs the room for the title.
+        let (side, decimals) = if rect.width() < 420.0 { (30.0, 0) } else { (50.0, 2) };
+        let around = bpm.filter(|_| assist).map(|b| half_and_double(b, decimals));
+        let side = if around.is_some() { side } else { 0.0 };
+        let (numbers, clock) = (86.0 + 2.0 * side, 78.0);
         let text = Rect::from_min_size(rect.min, vec2(rect.width() - numbers - clock - GAP, 20.0));
         let row = Layout::left_to_right(Align::Center);
         let (title, artist) = match &self.loaded {
@@ -405,7 +410,6 @@ impl DeckView {
         let left = state.seconds.get() - self.position;
         // Half a minute to find the next one.
         let ending = state.playing.get() && left < 30.0;
-        let bpm = state.grid().map(|g| g.bpm * state.tempo.get());
         let columns = [
             (
                 rect.right() - numbers,
@@ -415,7 +419,7 @@ impl DeckView {
                 widgets::time(self.position, false),
             ),
             (
-                rect.right(),
+                rect.right() - side,
                 20.0,
                 bpm.map_or("---".into(), |b| format!("{b:.2}")),
                 color,
@@ -423,11 +427,21 @@ impl DeckView {
             ),
         ];
         let painter = ui.painter();
+        let mut main = Rect::NOTHING;
         for (x, size, big, ink, small) in columns {
             let font = FontId::new(size, theme::pixel());
-            painter.text(pos2(x, rect.top() + 10.0), Align2::RIGHT_CENTER, big, font, ink);
+            main = painter.text(pos2(x, rect.top() + 10.0), Align2::RIGHT_CENTER, big, font, ink);
             let at = pos2(x, rect.top() + 30.0);
             painter.text(at, Align2::RIGHT_CENTER, small, theme::mono(10.0), p.muted);
+        }
+        if let Some([half, double]) = around {
+            let (font, ink) = (FontId::new(12.0, theme::pixel()), color.gamma_multiply(0.55));
+            let (left, right) = (
+                main.left_center() - vec2(8.0, 0.0),
+                main.right_center() + vec2(8.0, 0.0),
+            );
+            painter.text(left, Align2::RIGHT_CENTER, half, font.clone(), ink);
+            painter.text(right, Align2::LEFT_CENTER, double, font, ink);
         }
         let place = Rect::from_min_max(pos2(rect.right() - numbers + GAP, rect.top()), rect.max);
         let sense = if state.track().is_some() {
@@ -437,6 +451,11 @@ impl DeckView {
         };
         ui.interact(place, ui.scope_id().with(("bpm", deck)), sense)
     }
+}
+
+/// The tempos that a track also mixes with.
+fn half_and_double(bpm: f64, decimals: usize) -> [String; 2] {
+    [bpm / 2.0, bpm * 2.0].map(|b| format!("{b:.decimals$}"))
 }
 
 /// `n` equal cells across the available width.
@@ -892,6 +911,12 @@ pub fn parse_motor(text: &str) -> Option<Motor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assistant_shows_half_and_double() {
+        assert_eq!(half_and_double(174.5, 2), ["87.25", "349.00"]);
+        assert_eq!(half_and_double(174.5, 0), ["87", "349"]);
+    }
 
     #[test]
     fn rows_fill_the_deck() {
