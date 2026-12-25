@@ -618,7 +618,7 @@ impl App {
                 let edge = ui.max_rect().right();
                 let mut open = self.settings_open;
                 // Side by side when they do not fit one over the other.
-                let low = ui.ctx().content_rect().height() < 880.0;
+                let low = ui.ctx().content_rect().height() < 910.0;
                 let width = if low {
                     2.0 * settings::WIDTH + 16.0
                 } else {
@@ -779,7 +779,10 @@ impl App {
             ui,
             p,
             t("On screen", "En pantalla"),
-            t("What the decks show", "Lo que muestran los decks"),
+            t(
+                "What the decks and the library show",
+                "Lo que muestran los decks y la librería",
+            ),
             |ui| {
                 let mut shown = self.shown;
                 settings::shown(ui, p, &mut shown);
@@ -935,7 +938,7 @@ impl App {
     fn browse(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let library = self.library.clone();
         let playing = self.playing();
-        let action = self.browser.show(ui, p, &library, playing);
+        let action = self.browser.show(ui, p, &library, playing, self.shown.columns);
         let dialog = rfd::FileDialog::new;
         match self.check(action).flatten() {
             Some(Action::Load(deck, id)) => self.load(deck, id),

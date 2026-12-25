@@ -66,7 +66,7 @@ beats), **Extended** (higher, with a smaller library) or **Vertical** (at both s
 **KEY**, under the tempo fader, locks the key: the tempo no longer changes the pitch, except while you scratch or brake. Right click moves the
 key by semitones, or to one that mixes with the other deck.
 
-**On screen**, in the settings, chooses which rows of the decks, modes of the pads and views of the waveforms are there. At first only the hot cues,
+**On screen**, in the settings, chooses which rows of the decks, modes of the pads, views of the waveforms and columns of the library are there. At first only the hot cues,
 the loop buttons and the horizontal waveforms: turn on there cues 5-8, jump, slicer, roll, loops, flip, quantize, slip and the other views. HOT CUE skips the modes that are off.
 
 **Hot cues**: right click a pad on screen to give it a name, which also shows on the waveform, or to clear it.

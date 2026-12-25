@@ -1,6 +1,7 @@
 //! Pieces of the settings panel.
 
 use crate::i18n::t;
+use crate::library_view::{COLUMNS, Sort};
 use crate::theme::{self, Palette};
 use crate::wave::View;
 use crate::widgets;
@@ -108,7 +109,10 @@ const MODES: usize = Bank::ALL.len() - 1;
 /// Where each mode is in the saved text: new ones go at the end, or the saved ones would move.
 const MODE_PLACES: [usize; MODES] = [12, 3, 4, 13, 5, 6];
 
-/// What the decks show, and what can be chosen in them.
+/// First of the columns in the saved text.
+const COLUMN_PLACE: usize = 14;
+
+/// What the decks and the library show, and what can be chosen in them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
     pub pads: bool,
@@ -118,6 +122,7 @@ pub struct Shown {
     /// Modes of the pads, after the first hot cues.
     pub modes: [bool; MODES],
     pub views: [bool; 4],
+    pub columns: [bool; COLUMNS.len()],
 }
 
 impl Default for Shown {
@@ -127,8 +132,8 @@ impl Default for Shown {
 }
 
 impl Shown {
-    /// The pads, the loops and the horizontal waveforms: the rest is for who turns it on.
-    const START: &str = "11000001000000";
+    /// The pads, the loops, the horizontal waveforms and the columns: the rest is for who turns it on.
+    const START: &str = "110000010000001111111";
 
     pub fn parse(text: &str) -> Self {
         let on = |i: usize| text.as_bytes().get(i).or(Self::START.as_bytes().get(i)) == Some(&b'1');
@@ -139,6 +144,7 @@ impl Shown {
             slip: on(11),
             modes: MODE_PLACES.map(on),
             views: std::array::from_fn(|i| on(7 + i)),
+            columns: std::array::from_fn(|i| on(COLUMN_PLACE + i)),
         };
         // There is always a view.
         shown.views[0] |= shown.views == [false; 4];
@@ -150,6 +156,7 @@ impl Shown {
         all[..3].copy_from_slice(&[self.pads, self.loops, self.quantize]);
         all[7..11].copy_from_slice(&self.views);
         all[11] = self.slip;
+        all[COLUMN_PLACE..].copy_from_slice(&self.columns);
         for (place, on) in MODE_PLACES.into_iter().zip(self.modes) {
             all[place] = on;
         }
@@ -161,7 +168,7 @@ impl Shown {
 fn toggles(ui: &mut egui::Ui, p: &Palette, name: &str, options: Vec<(&str, &mut bool)>) {
     row(ui, name, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.spacing_mut().button_padding = vec2(7.0, 3.0);
+        ui.spacing_mut().button_padding = vec2(6.0, 3.0);
         // From the right.
         for (text, on) in options.into_iter().rev() {
             let (fill, ink) = if *on { (0.16, p.fg) } else { (0.0, p.muted) };
@@ -194,6 +201,8 @@ pub fn shown(ui: &mut egui::Ui, p: &Palette, shown: &mut Shown) {
     if shown.views == [false; 4] {
         shown.views = old;
     }
+    let columns = COLUMNS.map(Sort::name).into_iter().zip(&mut shown.columns);
+    toggles(ui, p, t("Columns", "Columnas"), columns.collect());
 }
 
 /// Slider from 0 to 1 with its value in words. Returns the new one.
@@ -316,6 +325,7 @@ mod tests {
         shown.slip = true;
         shown.modes[2] = true;
         shown.views = [false, false, true, false];
+        shown.columns[2] = false;
         assert_eq!(Shown::parse(&shown.text()), shown);
         assert_eq!(Shown::parse("11111110000").views, [true, false, false, false]);
         // Saved before the last modes were there.
@@ -323,6 +333,8 @@ mod tests {
             Shown::parse("11011010100").modes,
             [false, true, true, false, false, true]
         );
+        // Saved before the columns were there.
+        assert_eq!(Shown::parse("11111111000111").columns, [true; COLUMNS.len()]);
     }
 
     #[test]

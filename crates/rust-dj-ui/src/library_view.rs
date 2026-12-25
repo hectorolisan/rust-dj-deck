@@ -20,7 +20,7 @@ const STAR: f32 = 13.0;
 const NIGHT: i64 = 12 * 3600;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Sort {
+pub enum Sort {
     /// The order of the playlist, or of the history.
     Manual,
     Title,
@@ -31,6 +31,60 @@ enum Sort {
     Bpm,
     Key,
     Time,
+}
+
+/// Columns that can be hidden, in the order of the table.
+pub const COLUMNS: [Sort; 7] = [
+    Sort::Manual,
+    Sort::Artist,
+    Sort::Genre,
+    Sort::Year,
+    Sort::Rating,
+    Sort::Bpm,
+    Sort::Key,
+];
+
+impl Sort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "#",
+            Self::Title => t("Title", "Título"),
+            Self::Artist => t("Artist", "Artista"),
+            Self::Genre => t("Genre", "Género"),
+            Self::Year => t("Year", "Año"),
+            Self::Rating => t("Rating", "Nota"),
+            Self::Bpm => "BPM",
+            Self::Key => t("Key", "Tono"),
+            Self::Time => t("Time", "Tiempo"),
+        }
+    }
+
+    /// The title and the artist share what is left.
+    fn width(self) -> f32 {
+        match self {
+            Self::Title | Self::Artist => 0.0,
+            Self::Manual => 34.0,
+            Self::Genre => 120.0,
+            Self::Year => 50.0,
+            Self::Rating => f32::from(STARS) * STAR + 15.0,
+            Self::Bpm | Self::Key => 70.0,
+            Self::Time => 60.0,
+        }
+    }
+}
+
+/// The columns that are on, and the title and the time, which always are.
+fn columns(on: [bool; COLUMNS.len()], ordered: bool, roomy: bool) -> Vec<Sort> {
+    let fits = |c: &Sort| match c {
+        Sort::Manual => ordered,
+        Sort::Genre | Sort::Year | Sort::Rating => roomy,
+        _ => true,
+    };
+    let chosen = COLUMNS.into_iter().zip(on).filter(|(_, on)| *on).map(|(c, _)| c);
+    let mut all: Vec<Sort> = chosen.filter(fits).collect();
+    all.insert(usize::from(all.first() == Some(&Sort::Manual)), Sort::Title);
+    all.push(Sort::Time);
+    all
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -400,10 +454,11 @@ impl LibraryView {
         Ok(action)
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, p: &Palette, columns: &[(Sort, &str, f32)]) {
+    fn header(&mut self, ui: &mut egui::Ui, p: &Palette, columns: &[(Sort, f32)]) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let mut x = rect.left() + 8.0;
-        for &(sort, name, width) in columns {
+        for &(sort, width) in columns {
+            let name = sort.name();
             let area = Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height()));
             let r = ui.interact(area, ui.scope_id().with(name), Sense::click());
             let on = self.sort.0 == sort;
@@ -433,33 +488,23 @@ impl LibraryView {
         p: &Palette,
         library: &Library,
         playing: Playing,
+        on: [bool; COLUMNS.len()],
     ) -> rust_dj_core::Result<Option<Action>> {
         const ROW: f32 = 30.0;
         let mut result = Ok(());
         let mut action = None;
-        let mut columns = vec![
-            (Sort::Bpm, "BPM", 70.0),
-            (Sort::Key, t("Key", "Tono"), 70.0),
-            (Sort::Time, t("Time", "Tiempo"), 60.0),
-        ];
-        if ui.available_width() > 800.0 {
-            let more = [
-                (Sort::Genre, t("Genre", "Género"), 120.0),
-                (Sort::Year, t("Year", "Año"), 50.0),
-                (Sort::Rating, t("Rating", "Nota"), f32::from(STARS) * STAR + 15.0),
-            ];
-            columns.splice(0..0, more);
-        }
-        if self.shelf != Shelf::All {
-            columns.insert(0, (Sort::Manual, "#", 34.0));
-        }
-        let free = ui.available_width() - 10.0 - columns.iter().map(|c| c.2).sum::<f32>();
-        let words = [
-            (Sort::Title, t("Title", "Título"), free * 0.58),
-            (Sort::Artist, t("Artist", "Artista"), free * 0.42),
-        ];
-        let first = usize::from(self.shelf != Shelf::All);
-        columns.splice(first..first, words);
+        let room = ui.available_width();
+        let columns = columns(on, self.shelf != Shelf::All, room > 800.0);
+        let free = room - 10.0 - columns.iter().map(|c| c.width()).sum::<f32>();
+        let title = if columns.contains(&Sort::Artist) { 0.58 } else { 1.0 };
+        let columns: Vec<(Sort, f32)> = columns
+            .into_iter()
+            .map(|c| match c {
+                Sort::Title => (c, free * title),
+                Sort::Artist => (c, free * (1.0 - title)),
+                _ => (c, c.width()),
+            })
+            .collect();
         self.header(ui, p, &columns);
         // Stripes touch each other.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -504,7 +549,7 @@ impl LibraryView {
                 let played = row.played.is_some_and(|at| now - at < NIGHT);
                 let mut x = rect.left() + 8.0;
                 let mut stars = Rect::NOTHING;
-                for &(sort, _, width) in &columns {
+                for &(sort, width) in &columns {
                     let area = Rect::from_min_size(pos2(x, rect.top()), vec2(width - 6.0, ROW));
                     x += width;
                     let text = match sort {
@@ -631,6 +676,7 @@ impl LibraryView {
         p: &Palette,
         library: &Library,
         playing: Playing,
+        columns: [bool; COLUMNS.len()],
     ) -> rust_dj_core::Result<Option<Action>> {
         let height = ui.available_height();
         ui.horizontal_top(|ui| {
@@ -660,7 +706,7 @@ impl LibraryView {
                         "Ninguna canción encaja en tono y tempo con la que suena",
                     ));
                 }
-                self.table(ui, p, library, playing)
+                self.table(ui, p, library, playing, columns)
             });
             Ok(side.inner?.or(tracks.inner?))
         })
@@ -796,6 +842,16 @@ mod tests {
         assert!(v.shelf == Shelf::List(9) && v.sort.0 == Sort::Manual);
         v.control(Event::Browse(-2));
         assert!(v.shelf == Shelf::All && v.sort.0 == Sort::Artist);
+    }
+
+    #[test]
+    fn title_and_time_are_always_there() {
+        let all = columns([true; COLUMNS.len()], true, true);
+        assert!(all.len() == 9 && all[..3] == [Sort::Manual, Sort::Title, Sort::Artist]);
+        assert!(columns([false; COLUMNS.len()], true, true) == [Sort::Title, Sort::Time]);
+        // Only what has an order shows it, and only what fits is there.
+        let few = [Sort::Title, Sort::Artist, Sort::Bpm, Sort::Key, Sort::Time];
+        assert!(columns([true; COLUMNS.len()], false, false) == few);
     }
 
     #[test]
