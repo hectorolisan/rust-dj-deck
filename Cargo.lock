@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "rust-dj-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cpal",
  "midir",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "rust-dj-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "directories",
  "eframe",
