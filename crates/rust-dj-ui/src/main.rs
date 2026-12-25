@@ -6,6 +6,7 @@ mod deck_view;
 mod files;
 mod i18n;
 mod library_view;
+mod mapping_view;
 mod mixer_view;
 mod settings;
 mod theme;

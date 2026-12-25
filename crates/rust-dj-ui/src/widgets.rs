@@ -241,6 +241,7 @@ pub enum Icon {
     Assistant,
     Library,
     Settings,
+    Midi,
     Fullscreen,
     Window,
 }
@@ -279,6 +280,14 @@ impl Icon {
                 for (x, y) in [(-4.5, 2.0), (0.0, -2.5), (4.5, 1.0)] {
                     painter.line_segment([at(x, -6.0), at(x, 6.0)], stroke);
                     painter.circle_filled(at(x, y), 2.2, color);
+                }
+            }
+            // The plug.
+            Self::Midi => {
+                painter.circle_stroke(center, 6.5, stroke);
+                for angle in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let away = egui::Vec2::angled(PI * angle) * vec2(3.6, -3.0);
+                    painter.circle_filled(center + away + vec2(0.0, 0.5), 1.0, color);
                 }
             }
             // Four corners that point out, or in to go back to the window.

@@ -1,10 +1,13 @@
 //! Physical controllers over MIDI. They can be plugged in and out at any time.
 
 mod inpulse200;
+mod mapping;
 
 use crate::engine::{DECKS, Remote};
 use inpulse200::{Action, HELLO, Mapper, PORT};
 pub use inpulse200::{PAD_STEMS, next_target};
+use mapping::Hands;
+pub use mapping::{Control, DeckTarget, Mapping, Target};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
@@ -70,6 +73,7 @@ pub struct Panel {
     /// Down is faster, like on a turntable.
     tempo_reverse: AtomicBool,
     assist: AtomicBool,
+    pub mapping: Mapping,
 }
 
 pub const TEMPO_RANGES: [u32; 4] = [8, 16, 25, 50];
@@ -82,6 +86,7 @@ impl Default for Panel {
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
             tempo_reverse: AtomicBool::new(true),
             assist: AtomicBool::new(false),
+            mapping: Mapping::default(),
         }
     }
 }
@@ -149,9 +154,13 @@ impl Panel {
 }
 
 struct Connection {
+    name: String,
+    device: String,
     _input: MidiInputConnection<()>,
-    output: MidiOutputConnection,
-    mapper: Arc<Mutex<Mapper>>,
+    /// Some devices only talk.
+    output: Option<MidiOutputConnection>,
+    /// Only the board has something to do before the user assigns it.
+    mapper: Option<Arc<Mutex<Mapper>>>,
     /// What each light shows now.
     shown: Vec<[u8; 3]>,
 }
@@ -160,62 +169,113 @@ fn is_ours(name: &str) -> bool {
     name.to_lowercase().contains(PORT)
 }
 
-fn present() -> bool {
-    MidiInput::new("rust-dj-deck").is_ok_and(|midi| {
-        let ports = midi.ports();
-        ports.iter().any(|p| midi.port_name(p).is_ok_and(|n| is_ours(&n)))
-    })
+/// Name of a device without the numbers that Linux gives to its port, which change every time.
+fn device(port: &str) -> &str {
+    match port.rsplit_once(' ') {
+        Some((name, n)) if n.contains(':') && n.chars().all(|c| c == ':' || c.is_ascii_digit()) => name,
+        _ => port,
+    }
 }
 
-fn connect(remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Notify) -> crate::Result<Option<Connection>> {
+fn ports() -> Vec<String> {
+    MidiInput::new("rust-dj-deck").map_or_else(
+        |_| vec![],
+        |midi| midi.ports().iter().filter_map(|p| midi.port_name(p).ok()).collect(),
+    )
+}
+
+fn connect(name: &str, remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Notify) -> crate::Result<Connection> {
     let input = MidiInput::new("rust-dj-deck")?;
     let output = MidiOutput::new("rust-dj-deck")?;
     let find = input
         .ports()
         .into_iter()
-        .find(|p| input.port_name(p).is_ok_and(|n| is_ours(&n)));
-    let Some(from) = find else {
-        return Ok(None);
-    };
-    let find = output
-        .ports()
-        .into_iter()
-        .find(|p| output.port_name(p).is_ok_and(|n| is_ours(&n)));
-    let Some(to) = find else {
-        return Ok(None);
-    };
-    let mapper = Arc::new(Mutex::new(Mapper::default()));
-    let (ours, remote, panel, events) = (mapper.clone(), remote.clone(), panel.clone(), events.clone());
+        .find(|p| input.port_name(p).is_ok_and(|n| n == name));
+    let from = find.ok_or("the device is gone")?;
+    let ours = is_ours(name);
+    let device = device(name).to_owned();
+    // The name of the output may differ in the numbers.
+    let find = output.ports().into_iter().find(|p| {
+        output
+            .port_name(p)
+            .is_ok_and(|n| if ours { is_ours(&n) } else { self::device(&n) == device })
+    });
+    if ours && find.is_none() {
+        return Err("the board is not ready".into());
+    }
+    let mapper = ours.then(|| Arc::new(Mutex::new(Mapper::default())));
+    let mut hands = Hands::default();
+    let (board, remote, panel, events) = (mapper.clone(), remote.clone(), panel.clone(), events.clone());
+    let from_device = device.clone();
     let input = input
         .connect(
             &from,
             "in",
             move |_, message, ()| {
-                let mut mapper = ours.lock().unwrap();
-                mapper.handle(message, &remote.state, &panel, Instant::now(), |action| match action {
+                let act = |action| match action {
                     Action::Engine(command) => remote.send(command),
                     Action::App(event) => events.send(event),
-                });
+                };
+                let (state, now) = (&remote.state, Instant::now());
+                let learning = panel.mapping.learning().is_some();
+                if hands.handle(&from_device, message, state, &panel, now, act) {
+                    if learning {
+                        (events.wake)();
+                    }
+                } else if let Some(mapper) = &board {
+                    mapper.lock().unwrap().handle(message, state, &panel, now, act);
+                }
             },
             (),
         )
         .map_err(|e| e.to_string())?;
-    let mut output = output.connect(&to, "out").map_err(|e| e.to_string())?;
-    output.send(&HELLO)?;
-    Ok(Some(Connection {
+    let mut output = match find {
+        Some(to) => Some(output.connect(&to, "out").map_err(|e| e.to_string())?),
+        None => None,
+    };
+    if ours && let Some(output) = &mut output {
+        output.send(&HELLO)?;
+    }
+    Ok(Connection {
+        name: name.to_owned(),
+        device,
         _input: input,
         output,
         mapper,
         shown: vec![],
-    }))
+    })
 }
 
 impl Connection {
-    /// Sends the lights that changed.
+    /// The lights of the board, with the ones of what the user assigned in their place.
+    fn lights(&self, remote: &Remote, panel: &Panel) -> Vec<[u8; 3]> {
+        let mine = panel.mapping.lights(&self.device, &remote.state, panel);
+        let mut lights = self
+            .mapper
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.lock().unwrap().lights(&remote.state, panel));
+        lights.retain(|l| !mine.iter().any(|m| m[..2] == l[..2]));
+        lights.extend(mine);
+        lights
+    }
+
+    /// Sends the lights that changed, and turns off the ones that are no longer there.
     fn light(&mut self, lights: Vec<[u8; 3]>) -> crate::Result<()> {
+        let Some(output) = &mut self.output else {
+            return Ok(());
+        };
+        // The order only changes with the mapping.
+        let same = self.shown.len() == lights.len() && self.shown.iter().zip(&lights).all(|(a, b)| a[..2] == b[..2]);
+        if !same {
+            for old in &self.shown {
+                if !lights.iter().any(|l| l[..2] == old[..2]) {
+                    output.send(&[old[0], old[1], 0])?;
+                }
+            }
+        }
         for (i, light) in lights.iter().enumerate() {
-            if self.shown.get(i) != Some(light) {
-                self.output.send(light)?;
+            if !same || self.shown[i] != *light {
+                output.send(light)?;
             }
         }
         self.shown = lights;
@@ -262,33 +322,37 @@ impl Controller {
         };
         let (is_connected, stopped) = (connected.clone(), stop.clone());
         let thread = thread::spawn(move || {
-            let mut connection: Option<Connection> = None;
+            let mut connections: Vec<Connection> = vec![];
             let mut looked: Option<Instant> = None;
             while !stopped.load(Relaxed) {
                 if looked.is_none_or(|l| l.elapsed() >= LOOK_EVERY) {
                     looked = Some(Instant::now());
-                    match &connection {
-                        Some(_) if !present() => connection = None,
-                        // Fails while another program has the board; the next try may work.
-                        None => connection = connect(&remote, &panel, &notify).unwrap_or(None),
-                        Some(_) => {}
+                    let ports = ports();
+                    let wanted = |name: &str| is_ours(name) || panel.mapping.wants(device(name));
+                    connections.retain(|c| ports.contains(&c.name) && wanted(&c.name));
+                    for name in ports.iter().filter(|n| wanted(n)) {
+                        // Fails while another program has the device; the next try may work.
+                        if !connections.iter().any(|c| c.name == *name)
+                            && let Ok(connection) = connect(name, &remote, &panel, &notify)
+                        {
+                            connections.push(connection);
+                        }
                     }
                 }
-                if let Some(c) = &mut connection {
-                    let lights = c.mapper.lock().unwrap().lights(&remote.state, &panel);
-                    if c.light(lights).is_err() {
-                        connection = None;
-                    }
-                }
-                if is_connected.swap(connection.is_some(), Relaxed) != connection.is_some() {
-                    if connection.is_none() {
+                connections.retain_mut(|c| {
+                    let lights = c.lights(&remote, &panel);
+                    c.light(lights).is_ok()
+                });
+                let board = connections.iter().any(|c| c.mapper.is_some());
+                if is_connected.swap(board, Relaxed) != board {
+                    if !board {
                         (0..DECKS).for_each(|d| panel.set_pads(d, None));
                     }
                     (notify.wake)();
                 }
                 thread::sleep(LIGHTS_EVERY);
             }
-            if let Some(mut c) = connection {
+            for mut c in connections {
                 let off = c.shown.iter().map(|l| [l[0], l[1], 0]).collect();
                 let _ = c.light(off);
             }
@@ -311,5 +375,19 @@ impl Drop for Controller {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_keep_their_name_on_linux() {
+        assert_eq!(
+            device("nanoKONTROL2:nanoKONTROL2 MIDI 1 24:0"),
+            "nanoKONTROL2:nanoKONTROL2 MIDI 1"
+        );
+        assert_eq!(device("Launchpad 2"), "Launchpad 2");
     }
 }
