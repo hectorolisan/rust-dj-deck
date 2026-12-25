@@ -1,6 +1,7 @@
 use crate::deck_view::{self, DeckView};
 use crate::i18n::{self, t};
 use crate::library_view::{Action, LibraryView, Playing};
+use crate::mapping_view;
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
 use crate::widgets::{self, Icon, card};
@@ -27,6 +28,9 @@ const RETRY: Duration = Duration::from_secs(2);
 
 pub struct App {
     settings_open: bool,
+    midi_open: bool,
+    /// Revision of the mapping that is saved.
+    midi_saved: u64,
     output: Output,
     /// Chosen output, empty for the one of the system.
     device: String,
@@ -54,6 +58,37 @@ fn data_dir() -> PathBuf {
         directories::ProjectDirs::from("dev", "hectorolisan", "rust-dj-deck")
             .map_or_else(std::env::temp_dir, |d| d.data_dir().to_path_buf())
     })
+}
+
+/// Panel under a button of the menu, against the right edge, in line with the cards.
+fn drop_panel(
+    button: &egui::Response,
+    p: &Palette,
+    edge: f32,
+    width: f32,
+    open: &mut bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let margin = egui::Margin {
+        bottom: 10,
+        ..14.into()
+    };
+    let frame = egui::Frame::popup(&button.ctx.global_style())
+        .inner_margin(margin)
+        .corner_radius(12);
+    let corner = egui::pos2(edge, button.rect.bottom());
+    // Not in the memory of egui, which has room for a single popup: a selector inside needs it.
+    Popup::menu(button)
+        .anchor(egui::Rect::from_min_max(button.rect.min, corner))
+        .align(egui::RectAlign::BOTTOM_END)
+        .open_bool(open)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(frame.stroke(egui::Stroke::new(1.0, p.border)))
+        .gap(8.0)
+        .show(|ui| {
+            ui.set_width(width);
+            add(ui);
+        });
 }
 
 /// As a clock.
@@ -87,6 +122,8 @@ impl App {
             panel.set_tempo_range(range);
         }
         panel.set_tempo_reverse(library.setting("tempo_reverse") != "false");
+        panel.mapping.read(&library.setting("midi"));
+        let midi_saved = panel.mapping.revision();
         for deck in 0..DECKS {
             if let Ok(beats) = library.setting(&format!("quantize.{deck}")).parse() {
                 remote.deck(deck, DeckCommand::Quantize(beats));
@@ -109,6 +146,8 @@ impl App {
             .store(library.setting("stems_on_load") == "true", Relaxed);
         let mut app = Self {
             settings_open: false,
+            midi_open: false,
+            midi_saved,
             output,
             device,
             devices: vec![],
@@ -385,27 +424,21 @@ impl App {
                     self.devices = output::devices();
                     self.settings_open = !self.settings_open;
                 }
-                // Not in the memory of egui, which has room for a single popup: the selector inside needs it.
+                let edge = ui.max_rect().right();
                 let mut open = self.settings_open;
-                let margin = egui::Margin {
-                    bottom: 10,
-                    ..14.into()
-                };
-                let frame = egui::Frame::popup(ui.style()).inner_margin(margin).corner_radius(12);
-                // Against the right edge, in line with the cards.
-                let edge = egui::pos2(ui.max_rect().right(), button.rect.bottom());
-                Popup::menu(&button)
-                    .anchor(egui::Rect::from_min_max(button.rect.min, edge))
-                    .align(egui::RectAlign::BOTTOM_END)
-                    .open_bool(&mut open)
-                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                    .frame(frame.stroke(egui::Stroke::new(1.0, p.border)))
-                    .gap(8.0)
-                    .show(|ui| {
-                        ui.set_width(settings::WIDTH);
-                        self.settings(ui, p);
-                    });
+                drop_panel(&button, p, edge, settings::WIDTH, &mut open, |ui| self.settings(ui, p));
                 self.settings_open = open;
+                let button = widgets::menu(ui, Icon::Midi, "MIDI", self.midi_open);
+                if button.clicked() {
+                    self.midi_open = !self.midi_open;
+                }
+                let was = self.midi_open;
+                drop_panel(&button, p, edge, mapping_view::WIDTH, &mut self.midi_open, |ui| {
+                    mapping_view::show(ui, p, &self.panel.mapping);
+                });
+                if was && !self.midi_open {
+                    self.panel.mapping.learn(None);
+                }
                 if widgets::menu(ui, Icon::Library, t("Library", "Librería"), self.expanded).clicked() {
                     self.expanded = !self.expanded;
                 }
@@ -618,6 +651,12 @@ impl eframe::App for App {
         }
         self.watch_output();
         self.keyboard(ctx);
+        let revision = self.panel.mapping.revision();
+        if revision != self.midi_saved {
+            self.midi_saved = revision;
+            let saved = self.library.set_setting("midi", &self.panel.mapping.text());
+            self.check(saved);
+        }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().into()).collect());
         if !dropped.is_empty() {
             self.jobs.add(dropped);

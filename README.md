@@ -59,6 +59,12 @@ It plays through the default output of the system and follows it when it changes
 of the controller, pick its sound card in **Settings → Audio output**: outputs with four channels send the master to
 1-2 and the headphones to 3-4.
 
+## MIDI mapping
+
+**MIDI**, in the menu, assigns the controls of any MIDI device: click an action and move a button, knob, fader or wheel. It takes both
+7 and 14-bit controls, and lights the buttons that accept it. On the Inpulse 200 MK2 what you assign replaces what the control does by
+default. Right click an action to clear it.
+
 ## Hercules DJControl Inpulse 200 MK2
 
 It needs no setup. Every control works, and the lights follow the software.

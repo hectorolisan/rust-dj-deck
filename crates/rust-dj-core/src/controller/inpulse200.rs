@@ -17,11 +17,11 @@ pub const HELLO: [u8; 3] = [0xB0, 0x7F, 0x7F];
 /// Steps of the jog wheel in a turn.
 const TICKS: f64 = 248.0;
 /// A record turns 33 and a third times a minute.
-const SCRATCH: f64 = 1.8 / TICKS;
+pub(super) const SCRATCH: f64 = 1.8 / TICKS;
 /// The jog wheel moves this much faster with SHIFT.
 const SEARCH: f64 = 8.0;
 /// Seconds of nudge per step.
-const NUDGE: f64 = 0.0015;
+pub(super) const NUDGE: f64 = 0.0015;
 
 /// Stem of each pad: vocals, melody, bass and drums.
 pub const PAD_STEMS: [usize; STEMS] = [3, 2, 1, 0];
@@ -41,7 +41,7 @@ pub struct Mapper {
 
 /// The tempo fader does nothing until it meets the tempo of the deck, which sync may have changed.
 #[derive(Clone, Copy, Default)]
-struct Tempo {
+pub(super) struct Tempo {
     fader: Option<f64>,
     sent: Option<(f64, Instant)>,
     /// Tempo at the top, which changes with the settings.
@@ -53,7 +53,7 @@ const TEMPO_LAG: Duration = Duration::from_millis(100);
 
 impl Tempo {
     /// The new tempo, if the fader has the deck. `now` is the tempo of the deck.
-    fn moved(&mut self, fader: f64, panel: &Panel, now: f64, at: Instant) -> Option<f64> {
+    pub fn moved(&mut self, fader: f64, panel: &Panel, now: f64, at: Instant) -> Option<f64> {
         let last = self.fader.replace(fader).map(|last| panel.tempo(last));
         let (tempo, top) = (panel.tempo(fader), panel.tempo(1.0));
         let ours = self.top == top
@@ -74,7 +74,7 @@ impl Tempo {
 }
 
 /// The crossfader has no notches, and one that stops just before its end would let the other deck through.
-fn settle(fader: f32) -> f32 {
+pub(super) fn settle(fader: f32) -> f32 {
     [0.0, 0.5, 1.0]
         .into_iter()
         .find(|stop| (fader - stop).abs() < 0.015)
@@ -82,7 +82,7 @@ fn settle(fader: f32) -> f32 {
 }
 
 /// Signed steps of a wheel.
-fn steps(value: u8) -> f64 {
+pub(super) fn steps(value: u8) -> f64 {
     let v = f64::from(value);
     if value < 0x40 { v } else { v - 128.0 }
 }
