@@ -4,7 +4,7 @@ members = ["crates/rust-dj-core", "crates/rust-dj-ui"]
 default-members = ["crates/rust-dj-ui"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.0.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
