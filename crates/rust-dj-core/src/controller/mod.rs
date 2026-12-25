@@ -50,20 +50,35 @@ impl PadMode {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bank {
     Cues,
+    /// Hot cues 5 to 8.
+    More,
     Jump,
     Slicer,
+    Roll,
     Loops,
     /// Record, play, play with the track and clear.
     Flip,
 }
 
 impl Bank {
-    pub const ALL: [Self; 5] = [Self::Cues, Self::Jump, Self::Slicer, Self::Loops, Self::Flip];
+    pub const ALL: [Self; 7] = [
+        Self::Cues,
+        Self::More,
+        Self::Jump,
+        Self::Slicer,
+        Self::Roll,
+        Self::Loops,
+        Self::Flip,
+    ];
 }
 
 /// Beats that each pad jumps, and how many times more with SHIFT.
 pub const JUMPS: [f64; 4] = [-4.0, -1.0, 1.0, 4.0];
 pub const FAR: f64 = 8.0;
+
+/// Beats that each pad repeats, and how many times more with SHIFT.
+pub const ROLLS: [f64; 4] = [0.125, 0.25, 0.5, 1.0];
+pub const LONG: f64 = 4.0;
 
 /// What the interface and the board tell each other, apart from the engine.
 pub struct Panel {

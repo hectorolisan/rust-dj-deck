@@ -297,8 +297,9 @@ impl Jobs {
             };
             // What the user set here stays.
             if self.library.cues(id)?.iter().all(Option::is_none) {
-                for (slot, at) in &marks.cues {
+                for (slot, at, name) in &marks.cues {
                     self.library.set_cue(id, *slot, Some(*at))?;
+                    self.library.name_cue(id, *slot, name)?;
                 }
             }
             if self.library.loops(id)?.iter().all(Option::is_none) {

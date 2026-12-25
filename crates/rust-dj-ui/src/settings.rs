@@ -5,6 +5,7 @@ use crate::theme::{self, Palette};
 use crate::wave::View;
 use crate::widgets;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, vec2};
+use rust_dj_core::controller::Bank;
 use rust_dj_core::deck::{Curve, MAX_MOTOR};
 use rust_dj_core::engine::{Command, Crossfade, DeckCommand, Remote};
 
@@ -103,6 +104,10 @@ pub fn checks<const N: usize>(ui: &mut egui::Ui, options: [(&str, &mut bool); N]
     });
 }
 
+const MODES: usize = Bank::ALL.len() - 1;
+/// Where each mode is in the saved text: new ones go at the end, or the saved ones would move.
+const MODE_PLACES: [usize; MODES] = [12, 3, 4, 13, 5, 6];
+
 /// What the decks show, and what can be chosen in them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
@@ -110,8 +115,8 @@ pub struct Shown {
     pub loops: bool,
     pub quantize: bool,
     pub slip: bool,
-    /// Modes of the pads, after the hot cues.
-    pub modes: [bool; 4],
+    /// Modes of the pads, after the first hot cues.
+    pub modes: [bool; MODES],
     pub views: [bool; 4],
 }
 
@@ -123,7 +128,7 @@ impl Default for Shown {
 
 impl Shown {
     /// The pads, the loops and the horizontal waveforms: the rest is for who turns it on.
-    const START: &str = "110000010000";
+    const START: &str = "11000001000000";
 
     pub fn parse(text: &str) -> Self {
         let on = |i: usize| text.as_bytes().get(i).or(Self::START.as_bytes().get(i)) == Some(&b'1');
@@ -131,9 +136,8 @@ impl Shown {
             pads: on(0),
             loops: on(1),
             quantize: on(2),
-            // New ones go at the end, or the saved ones would move.
             slip: on(11),
-            modes: std::array::from_fn(|i| on(3 + i)),
+            modes: MODE_PLACES.map(on),
             views: std::array::from_fn(|i| on(7 + i)),
         };
         // There is always a view.
@@ -142,9 +146,14 @@ impl Shown {
     }
 
     pub fn text(&self) -> String {
-        let all = [self.pads, self.loops, self.quantize].into_iter();
-        let all = all.chain(self.modes).chain(self.views).chain([self.slip]);
-        all.map(|on| if on { '1' } else { '0' }).collect()
+        let mut all = [false; Self::START.len()];
+        all[..3].copy_from_slice(&[self.pads, self.loops, self.quantize]);
+        all[7..11].copy_from_slice(&self.views);
+        all[11] = self.slip;
+        for (place, on) in MODE_PLACES.into_iter().zip(self.modes) {
+            all[place] = on;
+        }
+        all.map(|on| if on { '1' } else { '0' }).iter().collect()
     }
 }
 
@@ -175,7 +184,7 @@ pub fn shown(ui: &mut egui::Ui, p: &Palette, shown: &mut Shown) {
     let slip = ("Slip", &mut shown.slip);
     let rows = vec![("Pads", &mut shown.pads), ("Loop", &mut shown.loops), quantize, slip];
     toggles(ui, p, "Decks", rows);
-    let names = [t("Jump", "Saltos"), "Slicer", "Loops", "Flip"];
+    let names = ["Cues 5-8", t("Jump", "Saltos"), "Slicer", "Roll", "Loops", "Flip"];
     let modes = names.into_iter().zip(&mut shown.modes).collect();
     toggles(ui, p, t("Pad modes", "Modos"), modes);
     let old = shown.views;
@@ -301,7 +310,7 @@ mod tests {
     #[test]
     fn what_is_shown_round_trips() {
         let mut shown = Shown::default();
-        assert!(shown.pads && shown.loops && !shown.quantize && shown.modes == [false; 4]);
+        assert!(shown.pads && shown.loops && !shown.quantize && shown.modes == [false; MODES]);
         assert_eq!(shown.views, [true, false, false, false]);
         shown.loops = false;
         shown.slip = true;
@@ -309,6 +318,11 @@ mod tests {
         shown.views = [false, false, true, false];
         assert_eq!(Shown::parse(&shown.text()), shown);
         assert_eq!(Shown::parse("11111110000").views, [true, false, false, false]);
+        // Saved before the last modes were there.
+        assert_eq!(
+            Shown::parse("11011010100").modes,
+            [false, true, true, false, false, true]
+        );
     }
 
     #[test]

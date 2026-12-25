@@ -850,6 +850,7 @@ impl App {
             color: deck_view::deck_color(p, d),
             wave: view.loaded.as_ref().map(|l| &l.wave),
             deck: state,
+            cue_names: view.loaded.as_ref().map(|l| &l.cue_names),
             position: view.position(),
             editing: view.editing,
         };

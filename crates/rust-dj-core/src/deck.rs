@@ -5,9 +5,11 @@ use crate::stretch::{Grain, OVERLAP};
 use std::sync::Arc;
 
 /// As many as the pads of the board.
-pub const HOT_CUES: usize = 4;
+pub const HOT_CUES: usize = 8;
 /// Loops saved with each track.
 pub const LOOPS: usize = 4;
+/// First slot of the rolls.
+pub const ROLL_SLOT: usize = 4;
 pub const STEMS: usize = 4;
 
 /// Decoded sound, stereo. 16 bits: floats take twice the memory and nobody can hear the difference.
@@ -695,6 +697,16 @@ impl Deck {
 
     /// Repeats a beat of the bar that plays, or the first `beats` of it, while the pad is held.
     pub fn slice(&mut self, slot: usize, beats: f64, down: bool) {
+        self.repeat(slot, beats, down, |at| (at / BAR).floor() * BAR + slot as f64);
+    }
+
+    /// Repeats the `beats` that sound now, while the pad is held. Its slots come after the ones of the slicer.
+    pub fn roll(&mut self, slot: usize, beats: f64, down: bool) {
+        self.repeat(ROLL_SLOT + slot, beats, down, |at| (at / beats).floor() * beats);
+    }
+
+    /// `from` gives the beat where it starts, for the one that sounds.
+    fn repeat(&mut self, slot: usize, beats: f64, down: bool, from: impl Fn(f64) -> f64) {
         if !down {
             if self.slice.is_some_and(|s| s.slot == slot) {
                 self.end_slice();
@@ -706,8 +718,7 @@ impl Deck {
         };
         let slip = self.slice.map_or(self.pos, |s| s.slip);
         let at = grid.beats_at(slip);
-        let bar = (at / BAR).floor() * BAR;
-        let start = grid.first + (bar + slot as f64) * grid.beat();
+        let start = grid.first + from(at) * grid.beat();
         let slice = Slice {
             slot,
             start,
@@ -1223,6 +1234,28 @@ mod tests {
         assert_eq!(d.slicing(), Some(0));
         d.slice(0, 0.5, false);
         assert!((d.pos - 6.1).abs() < 1e-3, "{}", d.pos);
+    }
+
+    #[test]
+    fn rolls_repeat_what_sounds() {
+        let mut d = deck(20);
+        d.play_pause();
+        run(&mut d, 0.2);
+        // Beat 6.2, inside of the quarter that starts at 6.
+        d.seek(3.1);
+        d.roll(1, 0.25, true);
+        assert_eq!((d.slicing(), d.pos), (Some(ROLL_SLOT + 1), 3.1));
+        for _ in 0..10 {
+            run(&mut d, 0.1);
+            assert!((3.0..3.126).contains(&d.pos), "{}", d.pos);
+        }
+        // Another one takes its place, from where the track would be.
+        d.roll(3, 1.0, true);
+        assert_eq!(d.slice.unwrap().start, 4.0);
+        d.roll(1, 0.25, false);
+        assert!(d.slicing().is_some());
+        d.roll(3, 1.0, false);
+        assert!((d.pos - 4.1).abs() < 1e-3, "{}", d.pos);
     }
 
     #[test]

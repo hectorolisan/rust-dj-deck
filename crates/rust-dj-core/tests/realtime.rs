@@ -104,6 +104,7 @@ fn callback_does_not_allocate() {
             remote.deck(d, C::BeatJump(4.0));
             remote.deck(d, C::SavedLoop(1));
             remote.deck(d, C::Slice(2, 0.5, true));
+            remote.deck(d, C::Roll(1, 0.25, true));
         }
         // The queue is short on purpose: a full one must not allocate either.
         let (queue, _reader) = rtrb::RingBuffer::new(1000);
