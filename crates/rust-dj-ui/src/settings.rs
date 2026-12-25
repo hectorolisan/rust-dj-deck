@@ -116,7 +116,7 @@ fn slider(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, value: f32, ho
             if value == 0.0 { p.muted } else { p.fg },
         );
         let size = vec2(CONTROL - TEXT - ui.spacing().item_spacing.x, 18.0);
-        moved = widgets::fader(ui, p, name, value, home, size);
+        moved = widgets::fader(ui, p, name, value, home, size, 0);
     });
     moved
 }

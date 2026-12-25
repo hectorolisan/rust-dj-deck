@@ -483,7 +483,7 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
             p.muted,
         );
         let size = vec2(TEMPO, ROWS - 12.0 - GAP);
-        if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size) {
+        if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size, 10) {
             send(C::Tempo(panel.tempo(f64::from(v))));
         }
     });

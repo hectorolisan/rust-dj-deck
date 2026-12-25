@@ -116,15 +116,32 @@ fn arc(center: Pos2, radius: f32, from: f32, to: f32) -> Vec<Pos2> {
         .collect()
 }
 
+/// Marks printed along a control in `parts` equal pieces: place, color and if it is a long one, at the ends and the middle.
+fn marks(p: &Palette, parts: usize) -> impl Iterator<Item = (f32, Color32, bool)> {
+    let (long, short) = (p.muted, p.muted.gamma_multiply(0.5));
+    (0..=parts).filter(move |_| parts > 0).map(move |i| {
+        let main = i * 2 % parts == 0;
+        (i as f32 / parts as f32, if main { long } else { short }, main)
+    })
+}
+
 /// Knob from 0 to 1, neutral at `home`: the middle, or the end for a volume. Drag to turn, double click to reset.
 /// Returns the new value.
 pub fn knob(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, color: Color32) -> Option<f32> {
-    const RADIUS: f32 = 14.0;
+    const RADIUS: f32 = 12.0;
     let (rect, response) = ui.allocate_exact_size(vec2(44.0, 46.0), Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), label));
-    let center = pos2(rect.center().x, rect.top() + RADIUS + 3.0);
+    let center = pos2(rect.center().x, rect.top() + RADIUS + 5.0);
     let angle = |v: f32| 3.0 * FRAC_PI_4 + v * 1.5 * PI;
     let painter = ui.painter();
+    for (v, ink, long) in marks(p, 8) {
+        let way = Vec2::angled(angle(v));
+        let end = RADIUS + if long { 5.5 } else { 4.5 };
+        painter.line_segment(
+            [center + way * (RADIUS + 2.5), center + way * end],
+            Stroke::new(1.0, ink),
+        );
+    }
     painter.add(Shape::line(
         arc(center, RADIUS, angle(0.0), angle(1.0)),
         Stroke::new(3.0, p.border),
@@ -283,7 +300,15 @@ pub fn menu(ui: &mut egui::Ui, icon: Icon, name: &str, on: bool) -> egui::Respon
 }
 
 /// Fader from 0 to 1, across the longest side of `size`. Double click goes to `home`. Returns the new value.
-pub fn fader(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32, size: Vec2) -> Option<f32> {
+pub fn fader(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    value: f32,
+    home: f32,
+    size: Vec2,
+    parts: usize,
+) -> Option<f32> {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     response.widget_info(|| egui::WidgetInfo::slider(true, f64::from(value), label));
     let upright = size.y > size.x;
@@ -294,6 +319,19 @@ pub fn fader(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32,
     };
     let travel = rect.shrink2(cap / 2.0);
     let painter = ui.painter();
+    for (v, ink, long) in marks(p, parts) {
+        for side in [-1.0, 1.0] {
+            let (from, to) = (side * 5.0, side * if long { 12.0 } else { 9.0 });
+            let line = if upright {
+                let y = travel.bottom() - v * travel.height();
+                [pos2(travel.center().x + from, y), pos2(travel.center().x + to, y)]
+            } else {
+                let x = travel.left() + v * travel.width();
+                [pos2(x, travel.center().y + from), pos2(x, travel.center().y + to)]
+            };
+            painter.line_segment(line, Stroke::new(1.0, ink));
+        }
+    }
     let at = if upright {
         painter.line_segment(
             [travel.center_top(), travel.center_bottom()],
@@ -316,6 +354,15 @@ pub fn fader(ui: &mut egui::Ui, p: &Palette, label: &str, value: f32, home: f32,
         Stroke::new(1.0, p.border),
         egui::StrokeKind::Inside,
     );
+    if parts > 0 {
+        // Shows which mark it is on.
+        let half = if upright {
+            vec2(cap.x / 2.0 - 3.0, 0.0)
+        } else {
+            vec2(0.0, cap.y / 2.0 - 3.0)
+        };
+        painter.line_segment([at - half, at + half], Stroke::new(1.0, p.bg));
+    }
     if response.double_clicked() {
         return Some(home);
     }

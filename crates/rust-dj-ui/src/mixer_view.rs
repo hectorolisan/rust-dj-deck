@@ -43,7 +43,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
     let size = vec2(28.0, ROW * 2.0 - GAP);
     let place = Rect::from_min_size(cell(area, fader, 1).center_top() - vec2(size.x / 2.0, 0.0), size);
     let moved = widgets::at(ui, place, layout, |ui| {
-        widgets::fader(ui, p, t("Volume", "Volumen"), state.volume.get(), 1.0, size)
+        widgets::fader(ui, p, t("Volume", "Volumen"), state.volume.get(), 1.0, size, 10)
     });
     if let Some(v) = moved {
         remote.deck(d, C::Volume(v));
@@ -115,7 +115,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
         if fade.off {
             ui.disable();
         }
-        widgets::fader(ui, p, "Crossfader", state.crossfader.get(), 0.5, rect.size())
+        widgets::fader(ui, p, "Crossfader", state.crossfader.get(), 0.5, rect.size(), 2)
     });
     if let Some(v) = moved {
         remote.send(Command::Crossfader(v));
