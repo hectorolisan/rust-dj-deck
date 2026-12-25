@@ -280,6 +280,8 @@ pub fn scrolling(
         let area = strip.area(along(start), along(end), [0.0, 1.0]);
         painter.rect_filled(area, 0, p.tint("green").gamma_multiply(strength));
     }
+    // The wave would cover them if they were drawn with their lines.
+    let mut numbers = vec![];
     if let Some(grid) = deck.grid() {
         let last = grid.beats_at(left + per_px * f64::from(length)).floor() as i64;
         // Far away only the bars fit.
@@ -289,7 +291,11 @@ pub fn scrolling(
                 continue;
             }
             let strength = if beat % 4 == 0 { 0.9 } else { 0.35 };
-            let at = along(grid.first + beat as f64 * grid.beat());
+            let time = grid.first + beat as f64 * grid.beat();
+            let at = along(time);
+            if let Some(number) = bar_number(beat).filter(|_| time < deck.seconds.get()) {
+                numbers.push((at, number));
+            }
             strip.line(&painter, at, Stroke::new(1.0, p.muted.gamma_multiply(strength)));
         }
     }
@@ -302,6 +308,17 @@ pub fn scrolling(
         let rate = WAVE_RATE as f64;
         let count = per_px * f64::from(length) * rate;
         columns(&painter, &strip, wave, left * rate, count, colors(p, s.color));
+    }
+    for (at, number) in numbers {
+        let text = painter.layout_no_wrap(number.to_string(), egui::FontId::proportional(10.0), p.muted);
+        let place = if shape == Shape::Upright {
+            strip.spot(at, 1.0) - text.size() - vec2(3.0, 0.0)
+        } else {
+            // Under the flag of a cue on the same beat.
+            let flag = (0..HOT_CUES).any(|i| deck.cue(i).is_some_and(|cue| (along(cue) - at).abs() < 12.0));
+            strip.spot(at, 0.0) + vec2(3.0, if flag { 12.0 } else { 0.0 })
+        };
+        label(&painter, p, place, text);
     }
     for (i, name) in CUE_COLORS.iter().enumerate() {
         if let Some(at) = deck.cue(i).map(along) {
@@ -316,11 +333,7 @@ pub fn scrolling(
             if let Some(name) = s.cue_names.map(|n| &n[i]).filter(|n| !n.is_empty()) {
                 let font = egui::FontId::proportional(10.0);
                 let text = painter.layout_no_wrap(name.clone(), font, p.fg);
-                let at = flag.right_top() + egui::vec2(3.0, 0.0);
-                // The wave would cover it.
-                let back = Rect::from_min_size(at, text.size()).expand2(egui::vec2(2.0, 0.0));
-                painter.rect_filled(back, 2, p.card.gamma_multiply(0.8));
-                painter.galley(at, text, p.fg);
+                label(&painter, p, flag.right_top() + vec2(3.0, 0.0), text);
             }
         }
     }
@@ -343,6 +356,18 @@ pub fn scrolling(
         done: response.drag_stopped(),
     });
     (rect, drag)
+}
+
+/// Number of the bar that starts on this beat, from 1.
+fn bar_number(beat: i64) -> Option<i64> {
+    (beat >= 0 && beat % 4 == 0).then_some(beat / 4 + 1)
+}
+
+/// Text that can be read over a waveform.
+fn label(painter: &egui::Painter, p: &Palette, at: Pos2, text: std::sync::Arc<egui::Galley>) {
+    let back = Rect::from_min_size(at, text.size()).expand2(vec2(2.0, 0.0));
+    painter.rect_filled(back, 2, p.card.gamma_multiply(0.8));
+    painter.galley(at, text, p.fg);
 }
 
 /// Number of a hot cue on its color.
@@ -428,6 +453,14 @@ mod tests {
     fn short_loops_can_be_seen() {
         assert_eq!(loop_span(10.0, 30.0), egui::Rangef::new(10.0, 30.0));
         assert_eq!(loop_span(10.0, 11.0), egui::Rangef::new(8.5, 12.5));
+    }
+
+    #[test]
+    fn bars_count_from_the_first_one() {
+        assert_eq!(
+            [-4, 0, 3, 4, 128].map(bar_number),
+            [None, Some(1), None, Some(2), Some(33)]
+        );
     }
 
     #[test]
