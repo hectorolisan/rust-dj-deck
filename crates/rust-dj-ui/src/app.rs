@@ -341,7 +341,7 @@ impl App {
             return Playing::default();
         };
         Playing {
-            key: self.decks[d].loaded.as_ref().and_then(|l| l.key),
+            key: self.decks[d].key(&state.decks[d]),
             bpm: state.decks[d].grid().map(|g| g.bpm * state.decks[d].tempo.get()),
         }
     }
