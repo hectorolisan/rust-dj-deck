@@ -4,8 +4,9 @@ use crate::library_view::{Action, LibraryView, Playing};
 use crate::mapping_view;
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
+use crate::wave::{self, View};
 use crate::widgets::{self, Icon, card};
-use crate::{credit, files, settings, theme, wave};
+use crate::{credit, files, settings, theme};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::decode;
@@ -45,6 +46,9 @@ pub struct App {
     arrival: Option<Instant>,
     events: Receiver<Event>,
     decks: [DeckView; DECKS],
+    view: View,
+    /// Seconds that the waveforms show.
+    reach: f64,
     browser: LibraryView,
     samples: [String; SAMPLES],
     recorder: Option<Recorder>,
@@ -123,6 +127,9 @@ impl App {
         }
         panel.set_tempo_reverse(library.setting("tempo_reverse") != "false");
         panel.mapping.read(&library.setting("midi"));
+        let view = library.setting("wave_view").parse::<usize>().unwrap_or(0);
+        let view = View::ALL.get(view).copied().unwrap_or_default();
+        let reach = library.setting("wave_reach").parse().unwrap_or(wave::REACH);
         let midi_saved = panel.mapping.revision();
         for deck in 0..DECKS {
             if let Ok(beats) = library.setting(&format!("quantize.{deck}")).parse() {
@@ -161,6 +168,8 @@ impl App {
             arrival: None,
             events,
             decks: Default::default(),
+            view,
+            reach,
             browser: LibraryView::new(),
             samples: Default::default(),
             recorder: None,
@@ -566,28 +575,62 @@ impl App {
         credit::show(ui, p);
     }
 
-    fn cockpit(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let remote = self.remote.clone();
-        let mut results = vec![];
-        for (d, view) in self.decks.iter_mut().enumerate() {
-            let state = &remote.state.decks[d];
-            // Without a beat there is no grid to edit.
-            view.editing &= state.grid().is_some();
-            let columns = view.loaded.as_ref().map_or(&[][..], |l| &l.wave);
-            let color = deck_view::deck_color(p, d);
-            let drag = wave::scrolling(ui, p, color, columns, state, view.position(), view.editing);
-            if let Some(drag) = drag {
-                let stretch = ui.input(|i| i.modifiers.shift);
-                results.push(view.drag(&remote, d, &self.library, &drag, stretch));
-            }
+    /// Waveform of a deck. Returns whether the library changed.
+    fn waveform(&mut self, ui: &mut egui::Ui, p: &Palette, d: usize, size: egui::Vec2) -> rust_dj_core::Result<bool> {
+        let view = &mut self.decks[d];
+        let state = &self.remote.state.decks[d];
+        // Without a beat there is no grid to edit.
+        view.editing &= state.grid().is_some();
+        let scroll = wave::Scroll {
+            color: deck_view::deck_color(p, d),
+            wave: view.loaded.as_ref().map_or(&[][..], |l| &l.wave),
+            deck: state,
+            position: view.position(),
+            editing: view.editing,
+        };
+        let shape = self.view.shape(d);
+        let (rect, drag) = wave::scrolling(ui, p, &scroll, size, shape, &mut self.reach);
+        if d == 0 {
+            let mut chosen = self.view;
+            wave::view_menu(ui, p, rect, &mut chosen);
+            self.view = chosen;
         }
-        let gap = ui.spacing().item_spacing.x;
+        let Some(drag) = drag else {
+            return Ok(false);
+        };
+        let stretch = ui.input(|i| i.modifiers.shift);
+        self.decks[d].drag(&self.remote, d, &self.library, &drag, stretch)
+    }
+
+    fn cockpit(&mut self, ui: &mut egui::Ui, p: &Palette) {
         // Margins and borders of a card.
         const FRAME: f32 = 22.0;
-        let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap - 3.0 * FRAME) / 2.0;
+        const SAMPLER: f32 = 24.0;
+        let upright_width = (ui.available_width() * 0.055).clamp(60.0, 110.0);
+        let remote = self.remote.clone();
+        let mut results = vec![];
+        // It may change while it is drawn.
+        let view = self.view;
+        let gap = ui.spacing().item_spacing;
+        let upright = view == View::Vertical;
+        if !upright {
+            let taken = deck_view::HEIGHT + FRAME + SAMPLER + 4.0 * gap.y;
+            let size = vec2(ui.available_width(), view.height(ui.available_height() - taken));
+            ui.scope(|ui| {
+                if view == View::Stacked {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                }
+                for d in 0..DECKS {
+                    results.push(self.waveform(ui, p, d, size));
+                }
+            });
+        }
+        let waves = if upright { 2.0 * (upright_width + gap.x) } else { 0.0 };
+        let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap.x - 3.0 * FRAME - waves) / 2.0;
         let (jobs, panel) = (self.jobs.clone(), self.panel.clone());
         ui.horizontal_top(|ui| {
-            for (d, view) in self.decks.iter_mut().enumerate() {
+            let size = vec2(upright_width, deck_view::HEIGHT + FRAME);
+            for d in 0..DECKS {
                 if d == 1 {
                     card(ui, p, |ui| {
                         ui.vertical(|ui| {
@@ -597,13 +640,19 @@ impl App {
                             mixer_view::show(ui, p, &remote);
                         });
                     });
+                    if upright {
+                        results.push(self.waveform(ui, p, d, size));
+                    }
                 }
                 card(ui, p, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(side);
-                        results.push(view.show(ui, p, d, &jobs, &panel));
+                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel));
                     });
                 });
+                if d == 0 && upright {
+                    results.push(self.waveform(ui, p, d, size));
+                }
             }
         });
         for result in results {
@@ -713,6 +762,8 @@ impl eframe::App for App {
         self.recorder = None;
         let fade = settings::crossfade_text(&self.remote.state.crossfade());
         let _ = self.library.set_setting("crossfader", &fade);
+        let _ = self.library.set_setting("wave_view", &(self.view as usize).to_string());
+        let _ = self.library.set_setting("wave_reach", &self.reach.to_string());
         let sync = self.remote.state.sync() as u32;
         let _ = self.library.set_setting("sync", &sync.to_string());
         for d in 0..DECKS {
