@@ -15,6 +15,8 @@ use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMod
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::stems::Progress;
+use rust_dj_core::video;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -54,6 +56,7 @@ pub struct Loaded {
     pub key: Option<Key>,
     pub wave: Vec<Column>,
     pub overview: Vec<Column>,
+    pub video: Option<PathBuf>,
     marks: Marks,
     /// Cues seen in the last frame, not saved yet.
     changed: Option<Marks>,
@@ -65,6 +68,7 @@ impl Loaded {
         let wave = library.wave(id)?;
         Ok(Self {
             id,
+            video: video::of(&row.path).filter(|_| video::available()),
             title: row.title,
             artist: row.artist,
             key: row.key,

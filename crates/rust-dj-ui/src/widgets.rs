@@ -242,6 +242,7 @@ pub enum Icon {
     Library,
     Settings,
     Midi,
+    Video,
     Fullscreen,
     Window,
 }
@@ -289,6 +290,13 @@ impl Icon {
                     let away = egui::Vec2::angled(PI * angle) * vec2(3.6, -3.0);
                     painter.circle_filled(center + away + vec2(0.0, 0.5), 1.0, color);
                 }
+            }
+            // A screen that plays.
+            Self::Video => {
+                let screen = Rect::from_center_size(center, vec2(14.0, 10.0));
+                painter.rect_stroke(screen, 2, stroke, egui::StrokeKind::Inside);
+                let play = vec![at(-1.5, -2.5), at(2.5, 0.0), at(-1.5, 2.5)];
+                painter.add(Shape::convex_polygon(play, color, Stroke::NONE));
             }
             // Four corners that point out, or in to go back to the window.
             Self::Fullscreen | Self::Window => {
