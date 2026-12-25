@@ -2,6 +2,7 @@
 
 use crate::i18n::t;
 use crate::theme::{self, Palette};
+use crate::wave::View;
 use crate::widgets;
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, Sense, Stroke, vec2};
 use rust_dj_core::deck::{Curve, MAX_MOTOR};
@@ -100,6 +101,86 @@ pub fn checks<const N: usize>(ui: &mut egui::Ui, options: [(&str, &mut bool); N]
             ui.checkbox(on, RichText::new(name).size(12.0));
         }
     });
+}
+
+/// What the decks show, and what can be chosen in them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown {
+    pub pads: bool,
+    pub loops: bool,
+    pub quantize: bool,
+    /// Modes of the pads, after the hot cues.
+    pub modes: [bool; 4],
+    pub views: [bool; 4],
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::parse("")
+    }
+}
+
+impl Shown {
+    /// The pads, the loops and the horizontal waveforms: the rest is for who turns it on.
+    const START: &str = "11000001000";
+
+    pub fn parse(text: &str) -> Self {
+        let on = |i: usize| text.as_bytes().get(i).or(Self::START.as_bytes().get(i)) == Some(&b'1');
+        let mut shown = Self {
+            pads: on(0),
+            loops: on(1),
+            quantize: on(2),
+            modes: std::array::from_fn(|i| on(3 + i)),
+            views: std::array::from_fn(|i| on(7 + i)),
+        };
+        // There is always a view.
+        shown.views[0] |= shown.views == [false; 4];
+        shown
+    }
+
+    pub fn text(&self) -> String {
+        let all = [self.pads, self.loops, self.quantize].into_iter();
+        let all = all.chain(self.modes).chain(self.views);
+        all.map(|on| if on { '1' } else { '0' }).collect()
+    }
+}
+
+/// Names that are turned on and off, one by one.
+fn toggles(ui: &mut egui::Ui, p: &Palette, name: &str, options: Vec<(&str, &mut bool)>) {
+    row(ui, name, |ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().button_padding = vec2(7.0, 3.0);
+        // From the right.
+        for (text, on) in options.into_iter().rev() {
+            let (fill, ink) = if *on { (0.16, p.fg) } else { (0.0, p.muted) };
+            let button = egui::Button::new(RichText::new(text).size(11.0).color(ink))
+                .fill(p.fg.gamma_multiply(fill))
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(6);
+            let button = ui.add(button);
+            let now = *on;
+            button.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, text));
+            if button.clicked() {
+                *on = !*on;
+            }
+        }
+    });
+}
+
+pub fn shown(ui: &mut egui::Ui, p: &Palette, shown: &mut Shown) {
+    let quantize = ("Quantize", &mut shown.quantize);
+    let rows = vec![("Pads", &mut shown.pads), ("Loop", &mut shown.loops), quantize];
+    toggles(ui, p, "Decks", rows);
+    let names = [t("Jump", "Saltos"), "Slicer", "Loops", "Flip"];
+    let modes = names.into_iter().zip(&mut shown.modes).collect();
+    toggles(ui, p, t("Pad modes", "Modos"), modes);
+    let old = shown.views;
+    let views = View::ALL.map(View::name).into_iter().zip(&mut shown.views);
+    toggles(ui, p, t("Waveforms", "Ondas"), views.collect());
+    // The last one stays.
+    if shown.views == [false; 4] {
+        shown.views = old;
+    }
 }
 
 /// Slider from 0 to 1 with its value in words. Returns the new one.
@@ -212,6 +293,18 @@ pub fn motor(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_shown_round_trips() {
+        let mut shown = Shown::default();
+        assert!(shown.pads && shown.loops && !shown.quantize && shown.modes == [false; 4]);
+        assert_eq!(shown.views, [true, false, false, false]);
+        shown.loops = false;
+        shown.modes[2] = true;
+        shown.views = [false, false, true, false];
+        assert_eq!(Shown::parse(&shown.text()), shown);
+        assert_eq!(Shown::parse("11111110000").views, [true, false, false, false]);
+    }
 
     #[test]
     fn crossfader_settings_round_trip() {

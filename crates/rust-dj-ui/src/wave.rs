@@ -64,7 +64,7 @@ pub enum View {
 impl View {
     pub const ALL: [Self; 4] = [Self::Horizontal, Self::Stacked, Self::Extended, Self::Vertical];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Horizontal => "Horizontal",
             Self::Stacked => t("Stacked", "Apilada"),
@@ -95,7 +95,11 @@ impl View {
 }
 
 /// Button in the corner of the waveforms, with their views.
-pub fn view_menu(ui: &egui::Ui, p: &Palette, waveform: Rect, view: &mut View) {
+pub fn view_menu(ui: &egui::Ui, p: &Palette, waveform: Rect, shown: [bool; 4], view: &mut View) {
+    // With a single one there is nothing to choose.
+    if shown.iter().filter(|on| **on).count() < 2 {
+        return;
+    }
     let rect = Rect::from_min_size(waveform.right_top() + vec2(-26.0, 4.0), vec2(22.0, 18.0));
     let button = ui.interact(rect, ui.scope_id().with("wave-view"), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Waveforms", "Ondas")));
@@ -119,7 +123,7 @@ pub fn view_menu(ui: &egui::Ui, p: &Palette, waveform: Rect, view: &mut View) {
         "Cómo ver las ondas. La rueda del ratón las amplía",
     ));
     egui::Popup::menu(&button).show(|ui| {
-        for option in View::ALL {
+        for (option, _) in View::ALL.into_iter().zip(shown).filter(|(_, on)| *on) {
             ui.radio_value(view, option, option.name());
         }
     });

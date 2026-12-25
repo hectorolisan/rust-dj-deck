@@ -394,6 +394,11 @@ impl Deck {
         self.flip_from_here();
     }
 
+    /// Neither records nor plays, and keeps the jumps.
+    pub fn stop_flip(&mut self) {
+        self.flip_mode = FlipMode::Off;
+    }
+
     pub fn clear_flip(&mut self) {
         self.flip.clear();
         self.flip_revision += 1;

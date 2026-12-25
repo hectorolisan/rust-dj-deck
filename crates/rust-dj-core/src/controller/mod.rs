@@ -70,6 +70,8 @@ pub struct Panel {
     /// Pad mode of each deck. The board only tells it when it changes, so it is not known at first.
     pads: [AtomicU32; DECKS],
     banks: [AtomicU32; DECKS],
+    /// A bit for each bank that the user turned off.
+    banks_off: AtomicU32,
     /// Reach of the tempo fader, in percent.
     tempo_range: AtomicU32,
     /// Down is faster, like on a turntable.
@@ -85,6 +87,7 @@ impl Default for Panel {
         Self {
             pads: [const { AtomicU32::new(u32::MAX) }; DECKS],
             banks: Default::default(),
+            banks_off: Default::default(),
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
             tempo_reverse: AtomicBool::new(true),
             assist: AtomicBool::new(false),
@@ -108,6 +111,31 @@ impl Panel {
 
     pub fn set_bank(&self, deck: usize, bank: Bank) {
         self.banks[deck].store(bank as u32, Relaxed);
+    }
+
+    pub fn has_bank(&self, bank: Bank) -> bool {
+        self.banks_off.load(Relaxed) & (1 << bank as u32) == 0
+    }
+
+    /// Turns a bank on or off. The hot cues are always there.
+    pub fn turn_bank(&self, bank: Bank, on: bool) {
+        let bit = 1 << bank as u32;
+        if on {
+            self.banks_off.fetch_and(!bit, Relaxed);
+        } else if bank != Bank::Cues {
+            self.banks_off.fetch_or(bit, Relaxed);
+            for deck in (0..DECKS).filter(|d| self.bank(*d) == bank) {
+                self.set_bank(deck, Bank::Cues);
+            }
+        }
+    }
+
+    /// Goes to the next bank that is on.
+    fn next_bank(&self, deck: usize) {
+        let after = Bank::ALL.iter().cycle().skip(self.bank(deck) as usize + 1);
+        if let Some(bank) = after.take(Bank::ALL.len()).find(|b| self.has_bank(**b)) {
+            self.set_bank(deck, *bank);
+        }
     }
 
     /// As a fraction of the speed.

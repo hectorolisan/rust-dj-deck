@@ -40,6 +40,7 @@ pub enum DeckCommand {
     /// Starts or stops.
     FlipRecord,
     FlipPlay,
+    FlipStop,
     FlipAuto(bool),
     FlipClear,
     KeyLock(bool),
@@ -660,6 +661,7 @@ impl Engine {
             C::ClearLoop(slot) => ch.deck.loops[slot] = None,
             C::FlipRecord => ch.deck.record_flip(),
             C::FlipPlay => ch.deck.play_flip(),
+            C::FlipStop => ch.deck.stop_flip(),
             C::FlipAuto(on) => ch.deck.flip_auto = on,
             C::FlipClear => ch.deck.clear_flip(),
             C::KeyLock(on) => ch.deck.key_lock = on,

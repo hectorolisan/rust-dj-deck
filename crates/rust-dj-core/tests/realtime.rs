@@ -91,6 +91,7 @@ fn callback_does_not_allocate() {
         for d in 0..2 {
             remote.deck(d, C::Quantize(1.0));
             remote.deck(d, C::FlipRecord);
+            remote.deck(d, C::FlipStop);
             remote.deck(d, C::KeyLock(true));
             remote.deck(d, C::KeyShift(2));
             remote.deck(d, C::BeatJump(4.0));
