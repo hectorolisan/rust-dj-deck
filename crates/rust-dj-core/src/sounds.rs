@@ -5,6 +5,7 @@ use crate::dsp::Frame;
 use std::f32::consts::{PI, TAU};
 
 const RATE: u32 = 48_000;
+
 /// Name on the pad and how to make it.
 pub type Sound = (&'static str, fn() -> Audio);
 
@@ -81,80 +82,90 @@ impl Band {
     }
 }
 
-/// Three short blasts and a long one of three horns.
-fn airhorn() -> Audio {
-    const BLASTS: [(f32, f32); 4] = [(0.0, 0.12), (0.17, 0.12), (0.34, 0.12), (0.51, 1.1)];
-    const HORNS: [f32; 6] = [466.0, 469.0, 587.0, 584.0, 698.0, 702.0];
-    let mut saws: [Saw; 6] = Default::default();
-    let mut bands: [Band; 2] = Default::default();
-    let mut frames = render(2.3, |t| {
-        let blast = BLASTS.iter().find(|(at, long)| (*at..at + long).contains(&t));
-        let Some((at, long)) = blast else {
-            return [0.0; 2];
-        };
-        let t = t - at;
-        // The air takes a moment to reach the pitch, and runs out at the end.
-        let bend = 1.0 - 0.08 * (-t / 0.012).exp() - 0.05 * (1.0 - (long - t) / 0.15).max(0.0);
-        let mut x = 0.0;
-        for (saw, freq) in saws.iter_mut().zip(HORNS) {
-            x += saw.next(freq * bend);
-        }
-        let x = (x * 0.8).tanh();
-        let x = x * 0.35 + bands[0].run(x, 1_400.0, 0.7) + bands[1].run(x, 2_900.0, 0.6) * 0.8;
-        [x * fade(t, *long, 0.006, 0.03); 2]
-    });
-    echo(&mut frames, 0.13, 0.22);
-    finish(frames, 0.8)
+/// White noise.
+struct Noise(u32);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 as f32 / u32::MAX as f32 * 2.0 - 1.0
+    }
 }
 
-/// Dub siren: a hollow tone that goes up and down, with echoes.
-fn siren() -> Audio {
-    const LONG: f32 = 2.4;
-    let mut phase = 0.0f32;
-    let mut frames = render(4.0, |t| {
-        let swing = -(TAU * 1.25 * t).cos();
-        phase = (phase + 760.0 * (0.62 * swing).exp2() / RATE as f32).fract();
-        let x = ((TAU * phase).sin() * 2.5).tanh();
-        [x * fade(t, LONG, 0.01, 0.05); 2]
+/// One blast: two horns almost in tune that start high and settle. Short presses in a row make the usual pattern.
+fn airhorn() -> Audio {
+    const LONG: f32 = 1.6;
+    const HORNS: [f32; 2] = [300.0, 302.7];
+    /// Level of each harmonic: the even ones and the second and third octaves make it sound like metal.
+    const HARMONICS: [f32; 20] = [
+        0.3, 0.8, 0.35, 1.0, 0.7, 0.6, 0.65, 0.9, 0.7, 0.45, 0.42, 0.38, 0.33, 0.3, 0.24, 0.22, 0.2, 0.16, 0.14, 0.12,
+    ];
+    let mut phases = [0.0f32; 2];
+    let mut noise = Noise(0x2545_F491);
+    let frames = render(LONG, |t| {
+        let bend = 1.0 + 0.24 * (-t / 0.07).exp() + 0.02 * (-t / 0.5).exp();
+        let horns: [f32; 2] = std::array::from_fn(|i| {
+            // The air shakes the pitch a little.
+            phases[i] = (phases[i] + HORNS[i] * bend * (1.0 + 0.02 * noise.next()) / RATE as f32).fract();
+            let wave = |(n, level): (usize, &f32)| (TAU * phases[i] * (n + 1) as f32).sin() * level;
+            HARMONICS.iter().enumerate().map(wave).sum()
+        });
+        let air = noise.next() * (0.08 + 1.5 * (-t / 0.03).exp());
+        let level = fade(t, LONG, 0.004, 0.06);
+        let side = |near: f32, far: f32| ((near + 0.7 * far + air) * 0.2).tanh() * level;
+        [side(horns[0], horns[1]), side(horns[1], horns[0])]
     });
-    echo(&mut frames, 0.3, 0.45);
-    let len = frames.len() as f32;
-    for (i, frame) in frames.iter_mut().enumerate() {
-        *frame = frame.map(|x| x * fade(i as f32, len, 1.0, 0.3 * RATE as f32));
-    }
-    // Its peak is most of what it is: as high as the others, it would cover them.
-    finish(frames, 0.5)
+    finish(frames, 0.7)
+}
+
+/// Dub siren: a whoop that climbs an octave, fast at first, and comes back in echoes.
+fn siren() -> Audio {
+    const LONG: f32 = 5.0;
+    const WHOOP: f32 = 0.95;
+    let mut saw = Saw::default();
+    let mut frames = render(LONG, |t| {
+        let x = saw.next(1_560.0 - 780.0 * (-t / 0.13).exp());
+        [x * fade(t, WHOOP, 0.008, 0.04); 2]
+    });
+    // A short room, or the whoops stop dead.
+    echo(&mut frames, 0.09, 0.3);
+    echo(&mut frames, 1.0, 0.45);
+    finish(frames, 0.6)
 }
 
 /// Low tone that falls until it is only felt.
 fn subdrop() -> Audio {
-    const LONG: f32 = 3.0;
+    const LONG: f32 = 3.2;
     let mut phase = 0.0f32;
     let frames = render(LONG, |t| {
-        phase = (phase + (32.0 + 150.0 * (-t / 0.55).exp()) / RATE as f32).fract();
+        phase = (phase + (40.0 + 73.0 * (-t / 0.75).exp()) / RATE as f32).fract();
+        // Holds, then lets go.
+        let level = (-(t - 2.0).max(0.0) / 0.2).exp() * fade(t, LONG, 0.004, 0.1);
         // Some harmonics, or small speakers play nothing.
-        let x = ((TAU * phase).sin() * 1.6).tanh();
-        [x * fade(t, LONG, 0.004, 1.6); 2]
+        [(TAU * phase).sin().tanh() * level; 2]
     });
     finish(frames, 0.8)
 }
 
-/// Noise that rises and stops dead, to lead into a drop.
+/// Noise and a tone that rise in pulses, the tone faster and faster, and then the noise fades under the drop.
 fn sweep_up() -> Audio {
-    const LONG: f32 = 4.0;
-    let mut seed = 0x2545_F491u32;
+    const RISE: f32 = 6.0;
+    const LONG: f32 = 8.5;
+    const PULSE: f32 = 0.5;
+    let mut noise = Noise(0x2545_F491);
     let mut bands: [Band; 2] = Default::default();
     let mut saw = Saw::default();
     let frames = render(LONG, |t| {
-        let up = t / LONG;
-        let tone = saw.next(110.0 * (3.0 * up).exp2()) * 0.25;
-        let level = up.powf(1.5) * fade(t, LONG, 0.05, 0.012);
+        let up = (t / RISE).min(1.0);
+        let pulse = 10.0f32.powf(0.55 * ((t / PULSE).fract() - 1.0));
+        let level = 10.0f32.powf(-1.7 * (1.0 - up) - (t - RISE).max(0.0)) * pulse;
+        let tone = saw.next(110.0 / (1.012 - up)) * 0.3 * fade(t, RISE, 0.05, 0.01);
+        let level = level * fade(t, LONG, 0.05, 0.1);
         std::array::from_fn(|side| {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            let noise = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
-            bands[side].run(noise + tone, 250.0 * 44.0f32.powf(up), 0.45) * level
+            let hiss = bands[side].run(noise.next(), 500.0 * 3.6f32.powf(up), 1.0);
+            (hiss * 2.5 + tone) * level
         })
     });
     finish(frames, 0.8)
@@ -175,7 +186,7 @@ mod tests {
     fn sounds_are_loud_and_do_not_click() {
         for (name, make) in SOUNDS {
             let audio = make();
-            assert!((1.0..5.0).contains(&audio.seconds()), "{name}");
+            assert!((1.0..10.0).contains(&audio.seconds()), "{name}");
             let peak = audio.frames.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()));
             assert!((0.4..0.9).contains(&peak), "{name}: {peak}");
             for end in [audio.frames[0], audio.frames[audio.frames.len() - 1]] {
@@ -188,6 +199,6 @@ mod tests {
     fn subdrop_falls_and_sweep_rises() {
         let (drop, sweep) = (subdrop(), sweep_up());
         assert!(pitch(&drop, 0.0, 0.3) > 2.0 * pitch(&drop, 1.5, 2.5));
-        assert!(pitch(&sweep, 3.0, 3.9) > 4.0 * pitch(&sweep, 0.2, 1.0));
+        assert!(pitch(&sweep, 5.0, 5.9) > 2.0 * pitch(&sweep, 0.2, 1.0));
     }
 }
