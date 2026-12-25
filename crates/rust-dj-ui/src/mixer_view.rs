@@ -8,8 +8,8 @@ use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2,
 use rust_dj_core::engine::{Command, DeckCommand as C, Remote, SAMPLES};
 
 pub const WIDTH: f32 = 250.0;
-/// From one row of knobs to the next.
-const ROW: f32 = (HEIGHT - KNOB.y - CROSSFADER - GAP) / 3.0;
+/// From one row of knobs to the next, and from the last one to the crossfader.
+const ROW: f32 = (HEIGHT - CROSSFADER - GAP) / 4.0;
 const CROSSFADER: f32 = 24.0;
 const KNOB: Vec2 = vec2(44.0, 46.0);
 
@@ -68,7 +68,7 @@ fn channel(ui: &mut egui::Ui, p: &Palette, remote: &Remote, d: usize, area: Rect
 pub fn show(ui: &mut egui::Ui, p: &Palette, remote: &Remote) {
     let state = &remote.state;
     let layout = Layout::top_down(Align::Center);
-    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 3.0 + KNOB.y), Sense::hover());
+    let (area, _) = ui.allocate_exact_size(vec2(WIDTH, ROW * 4.0), Sense::hover());
     channel(ui, p, remote, 0, area);
     channel(ui, p, remote, 1, area);
     let master = Command::Master as fn(f32) -> Command;
