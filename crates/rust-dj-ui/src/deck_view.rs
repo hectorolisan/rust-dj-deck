@@ -253,7 +253,7 @@ impl DeckView {
                 ];
                 for (mode, row) in rows {
                     if panel.pads(deck) == Some(mode) {
-                        widgets::frame_pads(ui, row, color);
+                        widgets::mark_pads(ui, row, color);
                     }
                 }
             });

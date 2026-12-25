@@ -183,7 +183,7 @@ pub fn sampler(
         }
         for (d, row) in rows.into_iter().enumerate() {
             if panel.pads(d) == Some(PadMode::Sampler) {
-                widgets::frame_pads(ui, row, deck_color(p, d));
+                widgets::mark_pads(ui, row, deck_color(p, d));
             }
         }
     });

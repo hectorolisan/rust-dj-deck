@@ -304,14 +304,13 @@ impl Mapper {
 
 /// Mode that a button chooses. The pads tell it too, in case it changed while nobody listened.
 fn pad_mode(part: usize, number: u8) -> Option<(usize, PadMode)> {
-    match (part, number) {
-        (1 | 2, 0x0F) => Some((part - 1, PadMode::HotCue)),
-        (1 | 2, 0x10) => Some((part - 1, PadMode::Stems)),
-        (4 | 5, 0x0F) => Some((part - 4, PadMode::Fx)),
-        (4 | 5, 0x10) => Some((part - 4, PadMode::Sampler)),
-        (6 | 7, _) => Some((part - 6, *PadMode::ALL.get(usize::from(number >> 4))?)),
-        _ => None,
-    }
+    let (d, mode) = match (part, number) {
+        // The last two are the same buttons with SHIFT, which does not change the part here.
+        (1 | 2, 0x0F..=0x12) => (part - 1, number - 0x0F),
+        (6 | 7, _) => (part - 6, number >> 4),
+        _ => return None,
+    };
+    Some((d, *PadMode::ALL.get(usize::from(mode))?))
 }
 
 fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Action)) {
@@ -505,8 +504,8 @@ mod tests {
         for (status, number, deck, mode) in [
             (0x91, 0x10, 0, PadMode::Stems),
             (0x92, 0x0F, 1, PadMode::HotCue),
-            (0x94, 0x0F, 0, PadMode::Fx),
-            (0x95, 0x10, 1, PadMode::Sampler),
+            (0x91, 0x11, 0, PadMode::Fx),
+            (0x92, 0x12, 1, PadMode::Sampler),
             (0x96, 0x12, 0, PadMode::Stems),
             (0x97, 0x29, 1, PadMode::Fx),
         ] {

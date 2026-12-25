@@ -104,11 +104,10 @@ pub fn at<R>(ui: &mut egui::Ui, rect: Rect, layout: egui::Layout, add: impl FnOn
     add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)))
 }
 
-/// Frame around the row that the pads of the board play now.
-pub fn frame_pads(ui: &egui::Ui, row: Rect, color: Color32) {
-    let line = Stroke::new(1.5, color);
-    ui.painter()
-        .rect_stroke(row.expand(3.0), 8, line, egui::StrokeKind::Middle);
+/// Small line by the row that the pads of the board play now.
+pub fn mark_pads(ui: &egui::Ui, row: Rect, color: Color32) {
+    let height = row.y_range().shrink(row.height() / 4.0);
+    ui.painter().vline(row.left() - 5.0, height, Stroke::new(2.0, color));
 }
 
 /// Black or white, whatever reads better on `color`.
