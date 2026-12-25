@@ -102,6 +102,12 @@ fn follow(shown: f64, real: f64, speed: f64, dt: f64) -> f64 {
 }
 
 impl DeckView {
+    /// Key that sounds, after moving it.
+    pub fn key(&self, state: &DeckState) -> Option<Key> {
+        let key = self.loaded.as_ref()?.key?;
+        Some(key.shifted(state.key_shift()))
+    }
+
     pub fn position(&self) -> f64 {
         self.position
     }
@@ -280,6 +286,7 @@ impl DeckView {
         deck: usize,
         jobs: &Arc<Jobs>,
         panel: &Panel,
+        other: Option<Key>,
     ) -> rust_dj_core::Result<bool> {
         let remote = &*jobs.remote;
         let state = &remote.state.decks[deck];
@@ -318,7 +325,8 @@ impl DeckView {
                     }
                 }
             });
-            tempo(ui, p, state, panel, &send);
+            let key = self.loaded.as_ref().and_then(|l| l.key);
+            tempo(ui, p, state, panel, key.zip(other), &send);
         });
         changed
     }
@@ -338,9 +346,15 @@ impl DeckView {
             ui.add(egui::Label::new(RichText::new(title).size(15.0).strong()).truncate());
         });
         widgets::at(ui, text.translate(vec2(0.0, 20.0)), row, |ui| {
-            if let Some(key) = self.loaded.as_ref().and_then(|l| l.key) {
+            if let Some(key) = self.key(state) {
                 ui.label(RichText::new(key.camelot()).size(12.0).color(color).strong());
-                ui.label(RichText::new(key.name()).size(12.0).color(p.muted));
+                let shift = state.key_shift();
+                let shift = if shift == 0 {
+                    String::new()
+                } else {
+                    format!(" {shift:+}")
+                };
+                ui.label(RichText::new(key.name() + &shift).size(12.0).color(p.muted));
             }
             ui.add(egui::Label::new(RichText::new(artist).size(12.0).color(p.muted)).truncate());
         });
@@ -682,7 +696,16 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C))
     .rect
 }
 
-fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send: &impl Fn(C)) {
+/// `keys` are the one of the track and the one that sounds on the other deck.
+fn tempo(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: &DeckState,
+    panel: &Panel,
+    keys: Option<(Key, Key)>,
+    send: &impl Fn(C),
+) {
+    const KEY: f32 = 22.0;
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, GAP);
         let range = panel.tempo_range();
@@ -695,10 +718,43 @@ fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send:
             FontId::proportional(10.0),
             p.muted,
         );
-        let size = vec2(TEMPO, ROWS - 12.0 - GAP);
+        let size = vec2(TEMPO, ROWS - 12.0 - KEY - 2.0 * GAP);
         if let Some(v) = widgets::fader(ui, p, "Tempo", value, 0.5, size, 10) {
             send(C::Tempo(panel.tempo(f64::from(v))));
         }
+        let shift = state.key_shift();
+        let text = if shift == 0 { "KEY".into() } else { format!("{shift:+}") };
+        let lock = Pad::new(&text, p.tint("sky"), state.key_lock.get()).soft();
+        let lock = lock.show(ui, vec2(TEMPO, KEY)).on_hover_text(t(
+            "Key lock: the tempo does not change the pitch. Right click: move the key",
+            "Key lock: el tempo no cambia el tono. Clic derecho: mover el tono",
+        ));
+        if lock.clicked() {
+            send(C::KeyLock(!state.key_lock.get()));
+        }
+        Popup::context_menu(&lock)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("-1").clicked() {
+                        send(C::KeyShift(shift - 1));
+                    }
+                    ui.label(format!("{shift:+} {}", t("semitones", "semitonos")));
+                    if ui.button("+1").clicked() {
+                        send(C::KeyShift(shift + 1));
+                    }
+                });
+                let matching = egui::Button::new(t("Match the other deck", "Encajar con el otro deck"));
+                if ui.add_enabled(keys.is_some(), matching).clicked()
+                    && let Some((ours, theirs)) = keys
+                {
+                    send(C::KeyLock(true));
+                    send(C::KeyShift(ours.shift_to(theirs)));
+                }
+                if ui.button(t("Original key", "Tono original")).clicked() {
+                    send(C::KeyShift(0));
+                }
+            });
     });
 }
 

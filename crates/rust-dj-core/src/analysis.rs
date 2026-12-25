@@ -241,6 +241,20 @@ impl Key {
         format!("{}{}", self.hour(), if self.minor() { 'A' } else { 'B' })
     }
 
+    pub fn shifted(self, semitones: i32) -> Self {
+        let note = (i32::from(self.0 % 12) + semitones).rem_euclid(12) as u8;
+        Self(note + if self.minor() { 12 } else { 0 })
+    }
+
+    /// Fewest semitones that make it mix with another key.
+    pub fn shift_to(self, other: Self) -> i32 {
+        let steps = (0..=6).flat_map(|n| [n, -n]);
+        steps
+            .into_iter()
+            .find(|n| self.shifted(*n).mixes_with(other))
+            .unwrap_or(0)
+    }
+
     /// Same key, relative major or minor, or one hour away.
     pub fn mixes_with(self, other: Self) -> bool {
         let gap = (self.hour() + 12 - other.hour()) % 12;
@@ -376,6 +390,20 @@ mod tests {
             })
             .collect();
         Audio { rate: RATE, frames }
+    }
+
+    #[test]
+    fn keys_are_moved_to_mix() {
+        let (c, am, fs) = (Key(0), Key(21), Key(6));
+        assert_eq!((c.shifted(-1).name(), am.shifted(4).name()), ("B".into(), "Dbm".into()));
+        assert_eq!(c.shift_to(am), 0);
+        for from in 0..24 {
+            for to in 0..24 {
+                let by = Key(from).shift_to(Key(to));
+                assert!(Key(from).shifted(by).mixes_with(Key(to)), "{from} {to} {by}");
+            }
+        }
+        assert_eq!(fs.shift_to(c).abs(), 1);
     }
 
     #[test]

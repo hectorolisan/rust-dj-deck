@@ -132,6 +132,10 @@ impl App {
         let reach = library.setting("wave_reach").parse().unwrap_or(wave::REACH);
         let midi_saved = panel.mapping.revision();
         for deck in 0..DECKS {
+            remote.deck(
+                deck,
+                DeckCommand::KeyLock(library.setting(&format!("key_lock.{deck}")) == "true"),
+            );
             if let Ok(beats) = library.setting(&format!("quantize.{deck}")).parse() {
                 remote.deck(deck, DeckCommand::Quantize(beats));
             }
@@ -647,7 +651,8 @@ impl App {
                 card(ui, p, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(side);
-                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel));
+                        let other = self.decks[1 - d].key(&remote.state.decks[1 - d]);
+                        results.push(self.decks[d].show(ui, p, d, &jobs, &panel, other));
                     });
                 });
                 if d == 0 && upright {
@@ -767,6 +772,8 @@ impl eframe::App for App {
         let sync = self.remote.state.sync() as u32;
         let _ = self.library.set_setting("sync", &sync.to_string());
         for d in 0..DECKS {
+            let lock = self.remote.state.decks[d].key_lock.get();
+            let _ = self.library.set_setting(&format!("key_lock.{d}"), &lock.to_string());
             let beats = self.remote.state.decks[d].quantize.get();
             let _ = self.library.set_setting(&format!("quantize.{d}"), &beats.to_string());
             let motor = self.remote.state.decks[d].motor();

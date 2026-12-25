@@ -34,6 +34,7 @@ fn name(target: Target) -> String {
         T::Phones => t("Phones", "Auriculares"),
         T::Brake => t("Brake", "Freno"),
         T::Quantize => "Quantize",
+        T::KeyLock => "Key lock",
         T::Loop => "Loop",
         T::LoopHalf => "Loop 1/2",
         T::LoopDouble => "Loop X2",

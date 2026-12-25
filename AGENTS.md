@@ -33,7 +33,7 @@ commands through `Remote` and read the same state, so neither talks to the other
   allocations; add new commands there). `Remote::send` pushes `Command`s to an `rtrb` queue; what the engine drops goes back through
   a trash queue that `Remote::collect` empties from the UI. State is published once per block in atomics (`State`, `DeckState`). Knobs go from
   0 to 1 with 0.5 neutral.
-- `deck.rs`: position in seconds, resampled as it plays; pitch always follows speed (there is no key lock). `Motor` is the vinyl brake and spin-up: a
+- `deck.rs`: position in seconds, resampled as it plays; pitch follows speed unless there is a key lock or shift (`stretch.rs`, WSOLA over the track in memory). `Motor` is the vinyl brake and spin-up: a
   per-sample ramp (`Ramp`) over the speed. Jumps crossfade. Stems replace the track sample by sample, in the order drums, bass, melody, vocals.
 - `output.rs`: the default device of the system unless one is chosen. The engine lives in `Arc<Mutex>` and survives a change of
   device; `lost()` is true when the stream dies or the system default changes, and the app calls `switch`. Exactly 4 channels means headphones on 3-4
