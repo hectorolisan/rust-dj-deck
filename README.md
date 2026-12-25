@@ -51,6 +51,9 @@ choose *Edit on the waveform* to drag the beats (with Shift, to stretch them). *
 Right click SYNC to choose how it works: **Beat** takes the tempo and the beat of the other deck until a tempo fader moves, **Tempo**
 only the tempo, and **Smart** stays on the beat of the other deck through its fader, jumps and loops.
 
+The button in the corner of the waveforms chooses how to see them: **Horizontal**, **Stacked** (joined by the middle, to compare the
+beats), **Extended** (higher, with a smaller library) or **Vertical** (at both sides of the mixer). The mouse wheel zooms them.
+
 **Q** (quantize) rounds cues and loops to the beat, and keeps the rhythm when it jumps to them. Right click chooses how much.
 
 ## Audio output
