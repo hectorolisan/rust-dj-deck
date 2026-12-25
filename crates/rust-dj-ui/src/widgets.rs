@@ -110,6 +110,30 @@ pub fn mark_pads(ui: &egui::Ui, row: Rect, color: Color32) {
     ui.painter().vline(row.left() - 5.0, height, Stroke::new(2.0, color));
 }
 
+/// The fonts have no star and no check mark.
+pub fn star(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    let points: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let far = if i % 2 == 0 { radius } else { radius * 0.45 };
+            center + far * egui::Vec2::angled(std::f32::consts::PI * (i as f32 / 5.0 - 0.5))
+        })
+        .collect();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for (i, point) in points.iter().enumerate() {
+        mesh.colored_vertex(*point, color);
+        mesh.add_triangle(0, i as u32 + 1, (i as u32 + 1) % 10 + 1);
+    }
+    painter.add(mesh);
+    // Smooths the border.
+    painter.add(egui::Shape::closed_line(points, Stroke::new(1.0, color)));
+}
+
+pub fn check(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let points = [(-4.0, 0.0), (-1.0, 3.0), (4.0, -3.0)].map(|(x, y)| center + vec2(x, y));
+    painter.add(egui::Shape::line(points.to_vec(), Stroke::new(1.5, color)));
+}
+
 /// Black or white, whatever reads better on `color`.
 pub fn contrast(color: Color32) -> Color32 {
     let luma = 0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());

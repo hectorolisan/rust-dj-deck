@@ -11,9 +11,10 @@ repository.workspace = true
 cpal = "0.18.2"
 midir = "0.11.2"
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-24", "copy-dylibs", "download-binaries", "std", "tls-native"] }
+roxmltree = "0.21.3"
 rtrb = "0.4.1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rustfft = "6.4.1"
 sha2 = "0.11.3"
-symphonia = { version = "0.6.1", default-features = false, features = ["all-meta", "flac", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "aiff", "alac", "all-meta", "flac", "isomp4", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
 ureq = "3.6.0"

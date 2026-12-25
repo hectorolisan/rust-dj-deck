@@ -38,7 +38,7 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 /// Changes since the first version, in order: each one takes the library a version further.
-const CHANGES: [&str; 3] = [
+const CHANGES: [&str; 4] = [
     "CREATE TABLE loops (
     track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL,
@@ -54,6 +54,17 @@ const CHANGES: [&str; 3] = [
 );",
     // In LUFS.
     "ALTER TABLE tracks ADD COLUMN loudness REAL;",
+    // The genre is NULL until the tags are read.
+    "ALTER TABLE tracks ADD COLUMN genre TEXT;
+ALTER TABLE tracks ADD COLUMN year INTEGER;
+ALTER TABLE tracks ADD COLUMN rating INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE plays (
+    track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    -- Seconds since 1970.
+    at INTEGER NOT NULL
+);
+CREATE INDEX plays_of_track ON plays (track, at);
+CREATE TABLE folders (path TEXT PRIMARY KEY);",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -68,6 +79,13 @@ pub struct Row {
     pub key: Option<Key>,
     /// In LUFS, `None` until it is measured.
     pub loudness: Option<f32>,
+    /// `None` until the tags are read.
+    pub genre: Option<String>,
+    pub year: Option<u16>,
+    /// Stars, up to 5.
+    pub rating: u8,
+    /// Last time that it was played, in seconds since 1970.
+    pub played: Option<i64>,
 }
 
 pub struct Playlist {
@@ -77,7 +95,8 @@ pub struct Playlist {
 
 pub struct Library(Mutex<Connection>);
 
-const COLUMNS: &str = "id, path, title, artist, seconds, bpm, first_beat, key, loudness";
+const COLUMNS: &str = "id, path, title, artist, seconds, bpm, first_beat, key, loudness, genre, year, rating,
+    (SELECT max(at) FROM plays WHERE track = tracks.id)";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let (bpm, first): (Option<f64>, Option<f64>) = (r.get(5)?, r.get(6)?);
@@ -90,6 +109,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         grid: bpm.zip(first).map(|(bpm, first)| Grid { bpm, first }),
         key: r.get::<_, Option<u8>>(7)?.and_then(Key::new),
         loudness: r.get(8)?,
+        genre: r.get(9)?,
+        year: r.get(10)?,
+        rating: r.get(11)?,
+        played: r.get(12)?,
     })
 }
 
@@ -133,10 +156,79 @@ impl Library {
         let path = path.to_str().ok_or("path is not UTF-8")?;
         let db = self.db();
         db.execute(
-            "INSERT INTO tracks (path, title, artist) VALUES (?, ?, ?) ON CONFLICT (path) DO NOTHING",
-            [path, &tags.title, &tags.artist],
+            "INSERT INTO tracks (path, title, artist, genre, year, rating) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (path) DO NOTHING",
+            params![path, tags.title, tags.artist, tags.genre, tags.year, tags.rating],
         )?;
         Ok(db.query_row("SELECT id FROM tracks WHERE path = ?", [path], |r| r.get(0))?)
+    }
+
+    /// A track of before the genre, the year and the rating were read.
+    pub fn save_tags(&self, id: i64, tags: &Tags) -> Result<()> {
+        self.db().execute(
+            "UPDATE tracks SET genre = ?, year = ?, rating = max(rating, ?) WHERE id = ?",
+            params![tags.genre, tags.year, tags.rating, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_rating(&self, id: i64, stars: u8) -> Result<()> {
+        let sql = "UPDATE tracks SET rating = ? WHERE id = ?";
+        self.db().execute(sql, params![stars, id])?;
+        Ok(())
+    }
+
+    /// The file of a track is somewhere else. If the library had it there as another track, both become one.
+    pub fn relocate(&self, id: i64, path: &Path) -> Result<()> {
+        let path = path.to_str().ok_or("path is not UTF-8")?;
+        let mut db = self.db();
+        let db = db.transaction()?;
+        let twin: Option<i64> = db
+            .query_row(
+                "SELECT id FROM tracks WHERE path = ? AND id <> ?",
+                params![path, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(twin) = twin {
+            for table in ["playlist_tracks", "cues", "loops", "flips", "plays"] {
+                let sql = format!("UPDATE OR IGNORE {table} SET track = ? WHERE track = ?");
+                db.execute(&sql, [id, twin])?;
+            }
+            db.execute("DELETE FROM tracks WHERE id = ?", [twin])?;
+        }
+        // One that could not be read gets another chance.
+        let sql = "UPDATE tracks SET path = ?, seconds = nullif(seconds, 0) WHERE id = ?";
+        db.execute(sql, params![path, id])?;
+        Ok(db.commit()?)
+    }
+
+    pub fn add_play(&self, id: i64) -> Result<()> {
+        let sql = "INSERT INTO plays (track, at) VALUES (?, unixepoch())";
+        self.db().execute(sql, [id])?;
+        Ok(())
+    }
+
+    /// Every track that was played, the last one first.
+    pub fn history(&self) -> Result<Vec<i64>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT track FROM plays GROUP BY track ORDER BY max(at) DESC, max(rowid) DESC")?;
+        let ids = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    pub fn add_folder(&self, path: &Path) -> Result<()> {
+        let path = path.to_str().ok_or("path is not UTF-8")?;
+        self.db().execute("INSERT OR IGNORE INTO folders VALUES (?)", [path])?;
+        Ok(())
+    }
+
+    /// Folders that the user added, to look for new files in them.
+    pub fn folders(&self) -> Result<Vec<PathBuf>> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT path FROM folders ORDER BY path")?;
+        let rows = query.query_map([], |r| Ok(r.get::<_, String>(0)?.into()))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Forgets a track. The file stays.
@@ -311,7 +403,26 @@ impl Library {
         Ok(())
     }
 
-    /// Ids in the order they were added.
+    /// The one with this name, new if there is none.
+    pub fn playlist_named(&self, name: &str) -> Result<i64> {
+        let sql = "SELECT id FROM playlists WHERE name = ?";
+        let found = self.db().query_row(sql, [name], |r| r.get(0)).optional()?;
+        found.map_or_else(|| self.create_playlist(name), Ok)
+    }
+
+    /// Changes the tracks of a playlist and their order.
+    pub fn set_playlist(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        let mut db = self.db();
+        let db = db.transaction()?;
+        db.execute("DELETE FROM playlist_tracks WHERE playlist = ?", [id])?;
+        for track in tracks {
+            let sql = "INSERT INTO playlist_tracks (playlist, track) VALUES (?, ?)";
+            db.execute(sql, [id, *track])?;
+        }
+        Ok(db.commit()?)
+    }
+
+    /// Ids in their order.
     pub fn playlist(&self, id: i64) -> Result<Vec<i64>> {
         let db = self.db();
         let mut query = db.prepare("SELECT track FROM playlist_tracks WHERE playlist = ? ORDER BY id")?;
@@ -396,7 +507,7 @@ mod tests {
     fn add(l: &Library, name: &str) -> i64 {
         let tags = Tags {
             title: name.into(),
-            artist: String::new(),
+            ..Default::default()
         };
         l.add(Path::new(&format!("/music/{name}.mp3")), &tags).unwrap()
     }
@@ -483,6 +594,70 @@ mod tests {
     }
 
     #[test]
+    fn a_moved_track_keeps_everything() {
+        let l = library();
+        let (old, new) = (add(&l, "a"), add(&l, "b"));
+        let lists = ["One", "Two"].map(|name| l.playlist_named(name).unwrap());
+        assert_eq!(l.playlist_named("One").unwrap(), lists[0]);
+        l.add_to_playlist(lists[0], old).unwrap();
+        l.add_to_playlist(lists[0], new).unwrap();
+        l.add_to_playlist(lists[1], new).unwrap();
+        l.set_cue(old, 0, Some(1.0)).unwrap();
+        l.set_cue(new, 0, Some(2.0)).unwrap();
+        l.set_cue(new, 1, Some(3.0)).unwrap();
+        l.mark_unreadable(old).unwrap();
+        // It had been added again where it is now: both become one, and what the old one had wins.
+        l.relocate(old, Path::new("/music/b.mp3")).unwrap();
+        let rows = l.tracks().unwrap();
+        assert_eq!((rows.len(), rows[0].id, rows[0].seconds), (1, old, None));
+        assert_eq!(rows[0].path, Path::new("/music/b.mp3"));
+        assert_eq!(lists.map(|id| l.playlist(id).unwrap()), [[old], [old]]);
+        assert_eq!(l.cues(old).unwrap()[..2], [Some(1.0), Some(3.0)]);
+    }
+
+    #[test]
+    fn playlists_keep_the_order_of_the_user() {
+        let l = library();
+        let ids = ["a", "b", "c"].map(|name| add(&l, name));
+        let list = l.create_playlist("Friday").unwrap();
+        l.set_playlist(list, &ids).unwrap();
+        l.set_playlist(list, &[ids[2], ids[0], ids[1]]).unwrap();
+        assert_eq!(l.playlist(list).unwrap(), [ids[2], ids[0], ids[1]]);
+        // One that does not exist changes nothing.
+        assert!(l.set_playlist(list, &[ids[0], 99]).is_err());
+        assert_eq!(l.playlist(list).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn remembers_what_was_played_and_the_tags() {
+        let l = library();
+        let ids = ["a", "b", "c"].map(|name| add(&l, name));
+        for id in [ids[0], ids[1], ids[0]] {
+            l.add_play(id).unwrap();
+        }
+        assert_eq!(l.history().unwrap(), [ids[0], ids[1]]);
+        assert!(l.track(ids[0]).unwrap().played.unwrap() > 1_700_000_000);
+        assert_eq!(l.track(ids[2]).unwrap().played, None);
+        l.set_rating(ids[0], 4).unwrap();
+        let tags = Tags {
+            genre: "House".into(),
+            year: Some(1999),
+            rating: 2,
+            ..Default::default()
+        };
+        l.save_tags(ids[0], &tags).unwrap();
+        let row = l.track(ids[0]).unwrap();
+        // The stars of the user stay.
+        assert_eq!(
+            (row.genre.as_deref(), row.year, row.rating),
+            (Some("House"), Some(1999), 4)
+        );
+        l.add_folder(Path::new("/music")).unwrap();
+        l.add_folder(Path::new("/music")).unwrap();
+        assert_eq!(l.folders().unwrap(), [Path::new("/music")]);
+    }
+
+    #[test]
     fn settings_default_to_empty() {
         let l = library();
         assert_eq!(l.setting("theme"), "");
@@ -497,7 +672,7 @@ mod tests {
 
     #[test]
     fn recognizes_sound_files() {
-        for ok in ["a.mp3", "b.FLAC", "c.d.wav", "e.ogg"] {
+        for ok in ["a.mp3", "b.FLAC", "c.d.wav", "e.ogg", "f.m4a", "g.AIFF"] {
             assert!(is_sound(Path::new(ok)), "{ok}");
         }
         for no in ["a.txt", "mp3", "._a.mp3", "a.mp3.part"] {

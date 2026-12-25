@@ -229,6 +229,15 @@ impl Cache {
         Ok(Some(stems))
     }
 
+    /// The file is in another place now.
+    pub fn relocate(&self, from: &Path, to: &Path) -> Result<()> {
+        let (from, to) = (self.dir(from), self.dir(to));
+        if from.exists() && !to.exists() {
+            fs::rename(from, to)?;
+        }
+        Ok(())
+    }
+
     pub fn remove(&self, track: &Path) -> Result<()> {
         let dir = self.dir(track);
         if dir.exists() {

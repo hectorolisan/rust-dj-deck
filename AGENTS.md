@@ -56,6 +56,9 @@ commands through `Remote` and read the same state, so neither talks to the other
   downloaded on first use from a pinned revision and checked by SHA-256. `separate` does the overlap-add and takes the model as a closure, so tests need no
   model. `Cache` keeps 4 WAVs per track in `<data>/stems`, named by the hash of its path.
 - `library.rs`: SQLite in the data dir (`dev.hectorolisan.rust-dj-deck`), also the settings (`setting`/`set_setting`).
+- `import.rs`: reads M3U and rekordbox XML. `Jobs::add_files` is the only way in for a file: before it adds one, it looks for a track with the same name of file and
+  tags whose file is gone (`Jobs::lost`), and moves that track there.
+- `plays.rs` of the UI decides when a track counts as played, for the history and for the `.txt` next to a recording.
 - `video.rs`: the ffmpeg of the system, found in the `PATH`, decodes the pictures of a track (itself a video, or one with its name next to it) and the
   sound of the videos. One `Player` per deck follows its position in a thread. It is optional: without it nothing about video shows. `video_view.rs` is the window.
 - `recorder.rs`: the callback pushes the limited master to an `rtrb` queue (`Command::Record`) and a thread writes the WAV. Its header is rewritten every second, so a set
