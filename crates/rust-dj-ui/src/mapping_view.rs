@@ -5,7 +5,7 @@ use crate::theme::Palette;
 use crate::widgets::{self, Pad};
 use eframe::egui::{self, RichText, vec2};
 use rust_dj_core::FX_NAMES;
-use rust_dj_core::controller::{DeckTarget, JUMPS, Mapping, Target};
+use rust_dj_core::controller::{DeckTarget, JUMPS, Mapping, ROLLS, Target};
 
 pub const WIDTH: f32 = 520.0;
 const COLUMNS: usize = 6;
@@ -47,6 +47,7 @@ fn name(target: Target) -> String {
         T::HotCue(i) => return format!("Cue {}", i + 1),
         T::Jump(i) => return format!("{} {:+}", t("Jump", "Salto"), JUMPS[i]),
         T::Slice(i) => return format!("Slice {}", i + 1),
+        T::Roll(i) => return format!("Roll {}", widgets::beats(ROLLS[i])),
         T::SavedLoop(i) => return format!("Loop {}", i + 1),
         T::Stem(i) => [
             t("Vocals", "Voz"),

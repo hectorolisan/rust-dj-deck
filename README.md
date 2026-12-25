@@ -30,7 +30,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, flip, beat jump, slicer, slip, quantize, key lock and shift, scratch and pitch bend |
+| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 8 hot cues with their color and name, beat loops, 4 saved loops, loop roll, flip, beat jump, slicer, slip, quantize, key lock and shift, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
 | Mixer | Every track at the same loudness (can be turned off in the settings), gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue, volume, cue/mix and split, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem. Right click one for its amount, and for the beats of the echo |
@@ -67,7 +67,11 @@ beats), **Extended** (higher, with a smaller library) or **Vertical** (at both s
 key by semitones, or to one that mixes with the other deck.
 
 **On screen**, in the settings, chooses which rows of the decks, modes of the pads and views of the waveforms are there. At first only the hot cues,
-the loop buttons and the horizontal waveforms: turn on there jump, slicer, loops, flip, quantize, slip and the other views. HOT CUE skips the modes that are off.
+the loop buttons and the horizontal waveforms: turn on there cues 5-8, jump, slicer, roll, loops, flip, quantize, slip and the other views. HOT CUE skips the modes that are off.
+
+**Hot cues**: right click a pad on screen to give it a name, which also shows on the waveform, or to clear it.
+
+**Roll** repeats from 1/8 of a beat to a whole one while you hold the pad, and the track goes on underneath.
 
 **Flip** records your jumps, loops and slices of a track and makes them again, to play your own edit of it. It is saved with the track.
 
@@ -112,9 +116,11 @@ It needs no setup. Every control works, and the lights follow the software.
 | LOAD | Load the selected track | Unload the deck |
 | ASSISTANT | Only tracks that match | |
 | HOT CUE pads | Set or play cues 1-4 | Delete them |
-| HOT CUE again | Next mode of those pads: jump, slicer, loops, flip | |
+| HOT CUE again | Next mode of those pads, of the ones that are on: cues 5-8, jump, slicer, roll, loops, flip | |
+| … cues 5-8 | Set or play cues 5-8 | Delete them |
 | … jump | Back 4 or 1 beats, forward 1 or 4 | 8 times more |
 | … slicer | Repeat a beat of the bar while held; the track goes on underneath | Repeat half a beat |
+| … roll | Repeat 1/8, 1/4, 1/2 or 1 beat while held | 4 times longer |
 | … loops | Save the loop, or go in and out of a saved one | Delete it |
 | … flip | Record, play, play when the track loads, clear | |
 | STEMS pads | Make the stems; then mute vocals, melody, bass, drums | Solo |

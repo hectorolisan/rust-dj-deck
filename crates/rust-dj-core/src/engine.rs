@@ -36,6 +36,8 @@ pub enum DeckCommand {
     BeatJump(f64),
     /// Slot of the bar, beats that repeat, and whether the pad is held.
     Slice(usize, f64, bool),
+    /// Repeats that many beats from the ones that sound while it is held, with the track going on underneath.
+    Roll(usize, f64, bool),
     SavedLoop(usize),
     ClearLoop(usize),
     /// Beats that cues, loops and jumps are rounded to, 0 for off.
@@ -290,7 +292,7 @@ impl DeckState {
         self.key_shift.load(Relaxed)
     }
 
-    /// Slot of the slicer that is held.
+    /// Slot of the slicer that is held, or of the rolls from `ROLL_SLOT` on.
     pub fn slice(&self) -> Option<usize> {
         (self.slice.load(Relaxed) as usize).checked_sub(1)
     }
@@ -824,6 +826,7 @@ impl Engine {
             C::ClearCue(slot) => ch.deck.cues[slot] = None,
             C::BeatJump(beats) => ch.deck.beat_jump(beats),
             C::Slice(slot, beats, down) => ch.deck.slice(slot, beats, down),
+            C::Roll(slot, beats, down) => ch.deck.roll(slot, beats, down),
             C::SavedLoop(slot) => ch.deck.saved_loop(slot),
             C::ClearLoop(slot) => ch.deck.loops[slot] = None,
             C::FlipRecord => ch.deck.record_flip(),

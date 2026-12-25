@@ -48,7 +48,7 @@ commands through `Remote` and read the same state, so neither talks to the other
 - `controller/mod.rs`: a thread that waits for the board, asks for the position of its knobs, turns MIDI into `Command`s or `Event`s
   for the app, and sends only the lights that changed. `controller/inpulse200.rs` is the mapping, a pure `Mapper` tested with raw messages.
   The HOT CUE pads do what `Panel::bank` says
-  (cues, beat jump, slicer, saved loops or flip). Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.
+  (cues 1-4 or 5-8, beat jump, slicer, roll, saved loops or flip). A new bank also goes in `Shown` (`MODE_PLACES`), off until the user turns it on. Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.
 - `controller/mapping.rs`: what the user assigned by hand (`Panel::mapping`), on any device. It sees each message before the `Mapper` of the board.
 - `jobs.rs`: threads for scanning, decoding, analysis and stems. Everything slow goes here. Up to four threads analyze at once. `revision()` moves when the library changes and the UI reads it again.
 - `analysis.rs`: tempo from the onset envelope, phase from the kick band, key from a chromagram, and a 3-band waveform at `WAVE_RATE`.

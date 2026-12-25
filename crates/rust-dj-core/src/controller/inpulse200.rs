@@ -3,8 +3,8 @@
 //! The low nibble of the status byte tells the part of the board: 0 the shared controls, 1 and 2 the decks, 3 to 5 the
 //! same with SHIFT held, 6 and 7 the pads. Knobs and faders send 14 bits: the low half comes 0x20 controls above.
 
-use super::{Bank, Event, FAR, JUMPS, PadMode, Panel};
-use crate::deck::{FlipMode, STEMS};
+use super::{Bank, Event, FAR, JUMPS, LONG, PadMode, Panel, ROLLS};
+use crate::deck::{FlipMode, ROLL_SLOT, STEMS};
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, DeckState, State};
 use std::time::{Duration, Instant};
@@ -286,8 +286,10 @@ impl Mapper {
                 let modes = [
                     match panel.bank(d) {
                         Bank::Cues => deck.cue(pad).is_some(),
+                        Bank::More => deck.cue(pad + 4).is_some(),
                         Bank::Jump => deck.grid().is_some(),
                         Bank::Slicer => deck.slice() == Some(pad),
+                        Bank::Roll => deck.slice() == Some(ROLL_SLOT + pad),
                         Bank::Loops => deck.saved_loop(pad).is_some(),
                         Bank::Flip => match pad {
                             0 => deck.flip_mode() == FlipMode::Recording,
@@ -335,10 +337,14 @@ fn pad(d: usize, number: u8, down: bool, state: &State, panel: &Panel, mut act: 
         return;
     }
     let mut send = |c| act(Action::Engine(Command::Deck(d, c)));
-    match (mode, shift) {
+    let bank = panel.bank(d);
+    let cue = if bank == Bank::More { pad + 4 } else { pad };
+    let slice = deck.slice().filter(|s| s % ROLL_SLOT == pad);
+    match (mode, shift, slice) {
         // A slice ends with its pad, even if the mode changed.
-        (0, _) if !down && deck.slice() == Some(pad) => send(C::Slice(pad, 0.0, false)),
-        (0, _) if panel.bank(d) != Bank::Cues => match panel.bank(d) {
+        (0, _, Some(slot)) if !down => send(C::Slice(slot, 0.0, false)),
+        (0, _, _) if !matches!(bank, Bank::Cues | Bank::More) => match bank {
+            Bank::Roll => send(C::Roll(pad, ROLLS[pad] * if shift { LONG } else { 1.0 }, down)),
             Bank::Slicer => send(C::Slice(pad, if shift { 0.5 } else { 1.0 }, down)),
             _ if !down => {}
             Bank::Jump => send(C::BeatJump(JUMPS[pad] * if shift { FAR } else { 1.0 })),
@@ -351,24 +357,27 @@ fn pad(d: usize, number: u8, down: bool, state: &State, panel: &Panel, mut act: 
             _ if shift => send(C::ClearLoop(pad)),
             _ => send(C::SavedLoop(pad)),
         },
-        (0, false) => send(C::HotCue(pad, down)),
-        (0, true) if down => send(C::ClearCue(pad)),
-        // SHIFT was pressed while the pad was held.
-        (0, true) => send(C::HotCue(pad, false)),
+        (0, true, _) if down => send(C::ClearCue(cue)),
+        (0, _, _) if down => send(C::HotCue(cue, true)),
+        // The bank, or SHIFT, may have changed while the pad was held.
+        (0, _, _) => {
+            send(C::HotCue(pad, false));
+            send(C::HotCue(pad + 4, false));
+        }
         // Held effects.
-        (2, true) if pad < FX => send(C::Fx(pad, down)),
+        (2, true, _) if pad < FX => send(C::Fx(pad, down)),
         _ if !down => {}
-        (1, _) if !deck.has_stems.get() => act(Action::App(Event::Separate(d))),
-        (1, false) => {
+        (1, _, _) if !deck.has_stems.get() => act(Action::App(Event::Separate(d))),
+        (1, false, _) => {
             let stem = PAD_STEMS[pad];
             send(C::Mute(stem, !deck.muted[stem].get()));
         }
-        (1, true) => send(C::Solo(PAD_STEMS[pad])),
-        (2, false) if pad < FX => send(C::Fx(pad, !deck.fx[pad].get())),
-        (2, false) => send(C::FxTarget(next_target(deck.fx_target()))),
-        (2, true) => send(C::FxTarget(None)),
-        (3, false) => act(Action::Engine(Command::PlaySample(d * 4 + pad))),
-        (3, true) => act(Action::Engine(Command::StopSample(d * 4 + pad))),
+        (1, true, _) => send(C::Solo(PAD_STEMS[pad])),
+        (2, false, _) if pad < FX => send(C::Fx(pad, !deck.fx[pad].get())),
+        (2, false, _) => send(C::FxTarget(next_target(deck.fx_target()))),
+        (2, true, _) => send(C::FxTarget(None)),
+        (3, false, _) => act(Action::Engine(Command::PlaySample(d * 4 + pad))),
+        (3, true, _) => act(Action::Engine(Command::StopSample(d * 4 + pad))),
         _ => {}
     }
 }
@@ -531,6 +540,8 @@ mod tests {
     #[test]
     fn hot_cue_goes_through_its_modes() {
         let mut b = Board::new();
+        b.panel.turn_bank(Bank::More, false);
+        b.panel.turn_bank(Bank::Roll, false);
         b.press(0x91, 0x0F);
         assert_eq!(b.panel.bank(0), Bank::Cues);
         b.press(0x91, 0x0F);
@@ -572,10 +583,33 @@ mod tests {
     }
 
     #[test]
+    fn more_cues_and_rolls() {
+        let mut b = Board::new();
+        b.panel.set_bank(0, Bank::More);
+        b.press(0x96, 0x02);
+        assert!(b.deck(0).cue(6).is_some() && b.deck(0).cue(2).is_none() && b.lit(0x96, 0x02));
+        b.panel.set_bank(0, Bank::Cues);
+        b.press(0x91, 0x07);
+        assert!(!b.lit(0x96, 0x02));
+        b.panel.set_bank(0, Bank::More);
+        b.press(0x96, 0x0A);
+        assert!(b.deck(0).cue(6).is_none());
+        b.panel.set_bank(0, Bank::Roll);
+        let before = b.deck(0).position.get();
+        b.send([0x96, 0x01, 0x7F]);
+        b.run(100);
+        assert!(b.lit(0x96, 0x01) && b.deck(0).position.get() < before + 0.2);
+        // It ends with its pad, whatever the mode is by then.
+        b.panel.set_bank(0, Bank::Cues);
+        b.send([0x96, 0x01, 0]);
+        assert!(b.deck(0).slice().is_none() && b.deck(0).position.get() > before + 0.5);
+    }
+
+    #[test]
     fn hot_cue_skips_the_modes_that_are_off() {
         let mut b = Board::new();
         b.panel.set_bank(0, Bank::Slicer);
-        for bank in [Bank::Jump, Bank::Slicer, Bank::Flip, Bank::Cues] {
+        for bank in [Bank::More, Bank::Jump, Bank::Slicer, Bank::Roll, Bank::Flip, Bank::Cues] {
             b.panel.turn_bank(bank, false);
         }
         assert!(b.panel.bank(0) == Bank::Cues && b.panel.has_bank(Bank::Cues));

@@ -1,8 +1,8 @@
 //! Controls that the user assigns by hand, on any MIDI device. They go before what the board does by default.
 
 use super::inpulse200::{Action, NUDGE, PAD_STEMS, SCRATCH, Tempo, next_target, settle, steps};
-use super::{Event, JUMPS, Panel};
-use crate::deck::{FlipMode, HOT_CUES, LOOPS, STEMS};
+use super::{Event, JUMPS, Panel, ROLLS};
+use crate::deck::{FlipMode, HOT_CUES, LOOPS, ROLL_SLOT, STEMS};
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, SAMPLES, State};
 use std::sync::{Mutex, MutexGuard};
@@ -30,6 +30,7 @@ pub enum DeckTarget {
     HotCue(usize),
     Jump(usize),
     Slice(usize),
+    Roll(usize),
     SavedLoop(usize),
     Stem(usize),
     Fx(usize),
@@ -81,6 +82,7 @@ impl DeckTarget {
         all.extend((0..HOT_CUES).map(T::HotCue));
         all.extend((0..JUMPS.len()).map(T::Jump));
         all.extend((0..JUMPS.len()).map(T::Slice));
+        all.extend((0..ROLLS.len()).map(T::Roll));
         all.extend((0..LOOPS).map(T::SavedLoop));
         all.extend((0..STEMS).map(T::Stem));
         all.extend((0..FX).map(T::Fx));
@@ -167,6 +169,7 @@ impl Target {
             T::Loop => deck.looping.get(),
             T::HotCue(i) => deck.cue(i).is_some(),
             T::Slice(i) => deck.slice() == Some(i),
+            T::Roll(i) => deck.slice() == Some(ROLL_SLOT + i),
             T::SavedLoop(i) => deck.saved_loop(i).is_some(),
             T::Stem(i) => deck.has_stems.get() && !deck.muted[PAD_STEMS[i]].get(),
             T::Fx(i) => deck.fx[i].get(),
@@ -192,6 +195,7 @@ impl Target {
             T::Cue => C::Cue(down),
             T::HotCue(i) => C::HotCue(i, down),
             T::Slice(i) => C::Slice(i, 1.0, down),
+            T::Roll(i) => C::Roll(i, ROLLS[i], down),
             _ if !down => return None,
             T::Play => C::PlayPause,
             T::Sync => C::Sync,

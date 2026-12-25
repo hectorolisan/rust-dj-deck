@@ -10,7 +10,8 @@ pub const EXTENSIONS: [&str; 3] = ["m3u", "m3u8", "xml"];
 /// Hot cues and loops of a track.
 #[derive(Debug, Default, PartialEq)]
 pub struct Marks {
-    pub cues: Vec<(usize, f64)>,
+    /// Slot, seconds and name.
+    pub cues: Vec<(usize, f64, String)>,
     pub loops: Vec<Bounds>,
 }
 
@@ -115,7 +116,8 @@ fn rekordbox(text: &str) -> Result<Import> {
             match (mark.attribute("Type"), number("Num")) {
                 // The memory cues are -1: they have no pad.
                 (Some("0"), Some(slot)) if (0.0..HOT_CUES as f64).contains(&slot) => {
-                    marks.cues.push((slot as usize, start));
+                    let name = mark.attribute("Name").unwrap_or_default();
+                    marks.cues.push((slot as usize, start, name.into()));
                 }
                 (Some("4"), _) if marks.loops.len() < LOOPS => {
                     let end = number("End").filter(|end| end.is_finite() && *end > start);
@@ -175,7 +177,7 @@ mod tests {
   <COLLECTION Entries="2">
     <TRACK TrackID="7" Name="Uno" Location="file://localhost/music/uno.mp3">
       <TEMPO Inizio="0.1" Bpm="128.00"/>
-      <POSITION_MARK Name="" Type="0" Start="1.5" Num="2"/>
+      <POSITION_MARK Name="Drop" Type="0" Start="1.5" Num="2"/>
       <POSITION_MARK Name="" Type="0" Start="9.5" Num="-1"/>
       <POSITION_MARK Name="" Type="4" Start="10" End="12" Num="3"/>
       <POSITION_MARK Name="" Type="4" Start="10" End="4" Num="3"/>
@@ -189,7 +191,7 @@ mod tests {
         let import = rekordbox(text).unwrap();
         let file = |name| PathBuf::from_iter(["/", "music", name]);
         let marks = Marks {
-            cues: vec![(2, 1.5)],
+            cues: vec![(2, 1.5, "Drop".into())],
             loops: vec![(10.0, 12.0)],
         };
         let tracks = [(file("uno.mp3"), marks), (file("dos.mp3"), Marks::default())];

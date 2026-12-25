@@ -8,7 +8,7 @@ use rust_dj_core::analysis::{Column, WAVE_RATE};
 use rust_dj_core::deck::{HOT_CUES, LOOPS};
 use rust_dj_core::engine::DeckState;
 
-pub const CUE_COLORS: [&str; HOT_CUES] = ["red", "orange", "yellow", "green"];
+pub const CUE_COLORS: [&str; HOT_CUES] = ["red", "orange", "yellow", "green", "cyan", "indigo", "purple", "pink"];
 
 /// Columns of the overview.
 const OVERVIEW: usize = 800;
@@ -236,6 +236,7 @@ pub struct Scroll<'a> {
     pub color: Color32,
     pub wave: Option<&'a Wave>,
     pub deck: &'a DeckState,
+    pub cue_names: Option<&'a [String; HOT_CUES]>,
     pub position: f64,
     pub editing: bool,
 }
@@ -312,6 +313,15 @@ pub fn scrolling(
                 Rect::from_min_size(corner, vec2(12.0, 12.0))
             };
             cue_flag(&painter, p, flag, i);
+            if let Some(name) = s.cue_names.map(|n| &n[i]).filter(|n| !n.is_empty()) {
+                let font = egui::FontId::proportional(10.0);
+                let text = painter.layout_no_wrap(name.clone(), font, p.fg);
+                let at = flag.right_top() + egui::vec2(3.0, 0.0);
+                // The wave would cover it.
+                let back = Rect::from_min_size(at, text.size()).expand2(egui::vec2(2.0, 0.0));
+                painter.rect_filled(back, 2, p.card.gamma_multiply(0.8));
+                painter.galley(at, text, p.fg);
+            }
         }
     }
     strip.line(&painter, length / 2.0, Stroke::new(2.0, p.tint("red")));

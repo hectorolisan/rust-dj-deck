@@ -38,7 +38,7 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 /// Changes since the first version, in order: each one takes the library a version further.
-const CHANGES: [&str; 4] = [
+const CHANGES: [&str; 5] = [
     "CREATE TABLE loops (
     track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL,
@@ -65,6 +65,7 @@ CREATE TABLE plays (
 );
 CREATE INDEX plays_of_track ON plays (track, at);
 CREATE TABLE folders (path TEXT PRIMARY KEY);",
+    "ALTER TABLE cues ADD COLUMN name TEXT NOT NULL DEFAULT '';",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -318,9 +319,34 @@ impl Library {
         let slot = slot as i64;
         let db = self.db();
         match position {
-            Some(at) => db.execute("INSERT OR REPLACE INTO cues VALUES (?, ?, ?)", params![id, slot, at])?,
+            // It keeps its name when it moves.
+            Some(at) => db.execute(
+                "INSERT INTO cues (track, slot, position) VALUES (?, ?, ?)
+                 ON CONFLICT (track, slot) DO UPDATE SET position = excluded.position",
+                params![id, slot, at],
+            )?,
             None => db.execute("DELETE FROM cues WHERE track = ? AND slot = ?", params![id, slot])?,
         };
+        Ok(())
+    }
+
+    pub fn cue_names(&self, id: i64) -> Result<[String; HOT_CUES]> {
+        let db = self.db();
+        let mut query = db.prepare("SELECT slot, name FROM cues WHERE track = ?")?;
+        let mut names: [String; HOT_CUES] = Default::default();
+        for row in query.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))? {
+            let (slot, name) = row?;
+            if let Some(place) = usize::try_from(slot).ok().and_then(|s| names.get_mut(s)) {
+                *place = name;
+            }
+        }
+        Ok(names)
+    }
+
+    /// Only for a cue that is set.
+    pub fn name_cue(&self, id: i64, slot: usize, name: &str) -> Result<()> {
+        let sql = "UPDATE cues SET name = ? WHERE track = ? AND slot = ?";
+        self.db().execute(sql, params![name, id, slot as i64])?;
         Ok(())
     }
 
@@ -573,6 +599,12 @@ mod tests {
         l.set_cue(id, 0, None).unwrap();
         let cues = l.cues(id).unwrap();
         assert_eq!((cues[0], cues[2]), (None, Some(3.5)));
+        l.name_cue(id, 2, "Drop").unwrap();
+        l.set_cue(id, 2, Some(4.0)).unwrap();
+        assert_eq!(l.cue_names(id).unwrap()[2], "Drop");
+        l.set_cue(id, 2, None).unwrap();
+        l.set_cue(id, 2, Some(4.0)).unwrap();
+        assert_eq!(l.cue_names(id).unwrap()[2], "");
     }
 
     #[test]

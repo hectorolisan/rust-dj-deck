@@ -11,8 +11,10 @@ use eframe::egui::{
 };
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Key, tap_bpm};
-use rust_dj_core::controller::{Bank, FAR, JUMPS, PAD_STEMS, PadMode, Panel, next_target};
-use rust_dj_core::deck::{Bounds, Curve, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_GRID, MIN_GRID, Motor, STEMS};
+use rust_dj_core::controller::{Bank, FAR, JUMPS, LONG, PAD_STEMS, PadMode, Panel, ROLLS, next_target};
+use rust_dj_core::deck::{
+    Bounds, Curve, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_GRID, MIN_GRID, Motor, ROLL_SLOT, STEMS,
+};
 use rust_dj_core::decode;
 use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
 use rust_dj_core::jobs::Jobs;
@@ -61,6 +63,7 @@ pub struct Loaded {
     pub wave: Wave,
     pub overview: Wave,
     pub video: Option<PathBuf>,
+    pub cue_names: [String; HOT_CUES],
     marks: Marks,
     /// Cues seen in the last frame, not saved yet.
     changed: Option<Marks>,
@@ -79,6 +82,7 @@ impl Loaded {
             key: row.key,
             overview: Wave::new(wave::overview(&wave)),
             wave: Wave::new(wave),
+            cue_names: library.cue_names(id)?,
             marks: Marks {
                 cues: library.cues(id)?,
                 loops: library.loops(id)?,
@@ -204,6 +208,9 @@ impl DeckView {
             for (slot, cue) in marks.cues.iter().enumerate() {
                 if *cue != loaded.marks.cues[slot] {
                     library.set_cue(loaded.id, slot, *cue)?;
+                    if cue.is_none() {
+                        loaded.cue_names[slot].clear();
+                    }
                 }
             }
             for (slot, bounds) in marks.loops.iter().enumerate() {
@@ -406,8 +413,13 @@ impl DeckView {
                 if !shown.pads {
                     return;
                 }
+                let first = match panel.bank(deck) {
+                    Bank::Cues => self.hot_cues(ui, p, jobs, state, 0, height, &send),
+                    Bank::More => self.hot_cues(ui, p, jobs, state, HOT_CUES / 2, height, &send),
+                    other => bank(ui, p, state, other, height, &send),
+                };
                 let rows = [
-                    (PadMode::HotCue, bank(ui, p, state, panel.bank(deck), height, &send)),
+                    (PadMode::HotCue, first),
                     (PadMode::Stems, stems(ui, p, state, jobs, height, &send)),
                     (PadMode::Fx, effects(ui, p, state, height, &send)),
                 ];
@@ -421,6 +433,61 @@ impl DeckView {
             tempo(ui, p, state, panel, key.zip(other), &send);
         });
         changed
+    }
+
+    /// Half of the hot cues, from `first`.
+    #[allow(clippy::too_many_arguments)]
+    fn hot_cues(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        jobs: &Jobs,
+        state: &DeckState,
+        first: usize,
+        height: f32,
+        send: &impl Fn(C),
+    ) -> Rect {
+        ui.horizontal(|ui| {
+            let size = cell(ui, HOT_CUES / 2, height);
+            for (i, color) in CUE_COLORS.iter().enumerate().skip(first).take(HOT_CUES / 2) {
+                let set = state.cue(i).is_some();
+                let text = (i + 1).to_string();
+                let name = self.loaded.as_ref().map_or("", |l| l.cue_names[i].as_str());
+                let short: String = name.chars().take(12).collect();
+                let pad = Pad::new(&text, p.tint(color), set).soft().note(&short);
+                let pad = pad.enabled(state.track().is_some()).show(ui, size);
+                held(ui, &pad, |down| send(C::HotCue(i, down)));
+                if !set {
+                    pad.on_hover_text(t("Click: set", "Clic: poner"));
+                    continue;
+                }
+                let pad = pad.on_hover_text(t(
+                    "Click: jump. Right click: name and clear",
+                    "Clic: saltar. Clic derecho: nombre y borrar",
+                ));
+                let Some(loaded) = &mut self.loaded else {
+                    continue;
+                };
+                Popup::context_menu(&pad)
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let name = &mut loaded.cue_names[i];
+                        let hint = t("Name", "Nombre");
+                        let field = widgets::field(ui, p, name, hint, 130.0);
+                        if field.changed()
+                            && let Err(e) = jobs.library.name_cue(loaded.id, i, name.trim())
+                        {
+                            jobs.fail(e.to_string());
+                        }
+                        if ui.button(t("Clear", "Borrar")).clicked() {
+                            send(C::ClearCue(i));
+                            ui.close();
+                        }
+                    });
+            }
+        })
+        .response
+        .rect
     }
 
     /// Returns the BPM, which opens its menu. With `assist` it goes between its half and its double.
@@ -628,8 +695,10 @@ fn banks(
     ui.horizontal(|ui| {
         let options = [
             (Bank::Cues, "Cues"),
+            (Bank::More, "5-8"),
             (Bank::Jump, t("Jump", "Saltos")),
             (Bank::Slicer, "Slicer"),
+            (Bank::Roll, "Roll"),
             (Bank::Loops, "Loops"),
             (Bank::Flip, "Flip"),
         ];
@@ -684,9 +753,6 @@ fn banks(
 }
 
 fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, height: f32, send: &impl Fn(C)) -> Rect {
-    if bank == Bank::Cues {
-        return hot_cues(ui, p, state, height, send);
-    }
     ui.horizontal(|ui| {
         let size = cell(ui, LOOPS, height);
         let ready = state.grid().is_some();
@@ -718,6 +784,18 @@ fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, height: f
                             "Mantener: repite este beat del compás mientras la canción sigue",
                         ));
                     held(ui, &pad, |down| send(C::Slice(i, 1.0, down)));
+                }
+                Bank::Roll => {
+                    let text = widgets::beats(ROLLS[i]);
+                    let pad = Pad::new(&text, p.tint("fuchsia"), state.slice() == Some(ROLL_SLOT + i))
+                        .enabled(ready && state.playing.get())
+                        .show(ui, size)
+                        .on_hover_text(t(
+                            "Hold: repeats these beats while the track goes on. With Shift, 4 times longer",
+                            "Mantener: repite estos beats mientras la canción sigue. Con Shift, 4 veces más largo",
+                        ));
+                    let long = if ui.input(|i| i.modifiers.shift) { LONG } else { 1.0 };
+                    held(ui, &pad, |down| send(C::Roll(i, ROLLS[i] * long, down)));
                 }
                 Bank::Flip => {
                     let count = state.flip_len();
@@ -789,29 +867,6 @@ fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, height: f
                         send(C::ClearLoop(i));
                     }
                 }
-            }
-        }
-    })
-    .response
-    .rect
-}
-
-fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, height: f32, send: &impl Fn(C)) -> Rect {
-    ui.horizontal(|ui| {
-        let size = cell(ui, HOT_CUES, height);
-        for (i, color) in CUE_COLORS.iter().enumerate() {
-            let set = state.cue(i).is_some();
-            let text = (i + 1).to_string();
-            let pad = Pad::new(&text, p.tint(color), set)
-                .soft()
-                .enabled(state.track().is_some());
-            let pad = pad.show(ui, size).on_hover_text(t(
-                "Click: set or jump. Right click: clear",
-                "Clic: poner o saltar. Clic derecho: borrar",
-            ));
-            held(ui, &pad, |down| send(C::HotCue(i, down)));
-            if pad.secondary_clicked() {
-                send(C::ClearCue(i));
             }
         }
     })
