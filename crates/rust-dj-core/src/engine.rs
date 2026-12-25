@@ -64,6 +64,7 @@ pub enum Command {
     StopSample(usize),
     /// Queue that gets the mix, until there is none.
     Record(Option<Producer<Frame>>),
+    SyncMode(SyncMode),
 }
 
 /// Sounds the callback is done with, freed elsewhere.
@@ -201,6 +202,7 @@ pub struct State {
     pub samples: [Flag; SAMPLES],
     /// The disk was too slow and the recording lost some sound.
     pub record_gap: Flag,
+    sync: AtomicU32,
 }
 
 impl State {
@@ -211,6 +213,10 @@ impl State {
             reverse: self.fade_reverse.get(),
             off: self.fade_off.get(),
         }
+    }
+
+    pub fn sync(&self) -> SyncMode {
+        self.sync.load(Relaxed).into()
     }
 }
 
@@ -285,9 +291,33 @@ impl Crossfade {
     }
 }
 
+/// What SYNC does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SyncMode {
+    /// Takes the tempo and the beat of the other deck.
+    #[default]
+    Beat,
+    /// Takes the tempo only.
+    Tempo,
+    /// Takes both and does not let go: it follows the fader, the jumps and the loops of the other deck.
+    Smart,
+}
+
+impl From<u32> for SyncMode {
+    fn from(v: u32) -> Self {
+        match v {
+            1 => Self::Tempo,
+            2 => Self::Smart,
+            _ => Self::Beat,
+        }
+    }
+}
+
 struct Channel {
     deck: Deck,
     synced: bool,
+    /// The jog wheel moved the beat on purpose: SYNC leaves it there.
+    slipped: bool,
     trim: f32,
     trim_level: Smooth,
     eq_knobs: [f32; 2],
@@ -307,6 +337,7 @@ impl Channel {
         Self {
             deck: Deck::new(rate),
             synced: false,
+            slipped: false,
             trim: 0.5,
             trim_level: Smooth::new(1.0, 5.0, rate),
             eq_knobs: [0.5; 2],
@@ -361,6 +392,7 @@ pub struct Engine {
     limiter: Limiter,
     phones: Limiter,
     record: Option<Producer<Frame>>,
+    sync: SyncMode,
 }
 
 impl Engine {
@@ -387,6 +419,7 @@ impl Engine {
             limiter: Limiter::new(rate),
             phones: Limiter::new(rate),
             record: None,
+            sync: SyncMode::default(),
         };
         engine.publish(1.0, 0.0);
         let remote = Remote {
@@ -421,24 +454,71 @@ impl Engine {
         self.channels[d].deck.tempo = tempo;
     }
 
-    /// Moves a deck less than half a beat, onto the beat of the other one.
-    fn align(&mut self, d: usize) {
-        let other = &self.channels[1 - d].deck;
-        let (Some(theirs), Some(ours)) = (other.grid, self.channels[d].deck.grid) else {
-            return;
-        };
-        if !other.playing {
+    /// Beats that a deck is behind the other one, less than half of one. `None` without a beat to share.
+    fn gap(&self, d: usize) -> Option<f64> {
+        let (ours, theirs) = (&self.channels[d].deck, &self.channels[1 - d].deck);
+        let (a, b) = (ours.grid?, theirs.grid?);
+        // Beats of ours for each of theirs: one, or two or a half when it follows at double or half time.
+        let ratio = (a.bpm * ours.tempo / (b.bpm * theirs.tempo)).log2().round().exp2();
+        let mut step = ratio.min(1.0);
+        for (deck, grid, scale) in [(ours, a, 1.0), (theirs, b, ratio)] {
+            if let Some((start, end)) = deck.bounds.filter(|_| deck.looping) {
+                let beats = (end - start) / grid.beat();
+                // A loop shorter than a beat only has its own length in common, and one cut by hand, nothing.
+                if beats < 0.99 {
+                    step = step.min(beats * scale);
+                } else if (beats - beats.round()).abs() > 0.01 {
+                    return None;
+                }
+            }
+        }
+        let gap = b.beats_at(theirs.pos) * ratio - a.beats_at(ours.pos);
+        Some(gap - (gap / step).round() * step)
+    }
+
+    /// Keeps a deck on the beat of the other one, whatever they do.
+    fn lock(&mut self, d: usize) {
+        let ch = &self.channels[d];
+        if ch.slipped || !ch.deck.steady() || !self.channels[1 - d].deck.steady() {
             return;
         }
-        let gap = theirs.beats_at(other.pos) - ours.beats_at(self.channels[d].deck.pos);
-        let gap = gap - gap.round();
-        let to = self.channels[d].deck.pos + gap * ours.beat();
+        let (Some(gap), Some(grid)) = (self.gap(d), ch.deck.grid) else {
+            return;
+        };
+        if gap.abs() > 0.1 {
+            self.align(d);
+        } else {
+            self.channels[d].deck.catch_up(gap * grid.beat());
+        }
+    }
+
+    /// Moves a deck less than half a beat, onto the beat of the other one.
+    fn align(&mut self, d: usize) {
+        let (Some(gap), Some(ours)) = (self.gap(d), self.channels[d].deck.grid) else {
+            return;
+        };
+        if self.sync == SyncMode::Tempo || !self.channels[1 - d].deck.playing {
+            return;
+        }
+        let deck = &mut self.channels[d].deck;
+        let to = deck.pos + gap * ours.beat();
         // Before the start of the track there is no room: take the next beat.
-        self.channels[d].deck.jump(if to < 0.0 { to + ours.beat() } else { to });
+        deck.jump(if to < 0.0 { to + ours.beat() } else { to });
+        if deck.looping {
+            deck.wrap();
+        }
     }
 
     fn deck_command(&mut self, d: usize, command: DeckCommand) {
         use DeckCommand as C;
+        // A nudge corrects the beat by hand; any jump starts again on the beat.
+        match command {
+            C::Nudge(_) => self.channels.iter_mut().for_each(|ch| ch.slipped = true),
+            C::PlayPause | C::Stutter | C::Cue(_) | C::Seek(_) | C::HotCue(..) | C::Sync | C::Touch(_) => {
+                self.channels.iter_mut().for_each(|ch| ch.slipped = false);
+            }
+            _ => {}
+        }
         let ch = &mut self.channels[d];
         match command {
             C::Load(track) => {
@@ -509,8 +589,11 @@ impl Engine {
             }
             C::Tempo(tempo) => {
                 ch.deck.tempo = tempo.clamp(0.25, 2.0);
+                ch.synced = false;
                 // A fader only moves its own deck, so they no longer match.
-                self.channels.iter_mut().for_each(|ch| ch.synced = false);
+                if self.sync != SyncMode::Smart {
+                    self.channels[1 - d].synced = false;
+                }
             }
             C::Touch(down) => ch.deck.touch(down),
             C::Scratch(seconds) => ch.deck.scratch(seconds),
@@ -562,6 +645,7 @@ impl Engine {
             }
             Command::PlaySample(i) => self.samplers[i].at = Some(0.0),
             Command::StopSample(i) => self.samplers[i].at = None,
+            Command::SyncMode(mode) => self.sync = mode,
             Command::Record(queue) => {
                 if let Some(old) = std::mem::replace(&mut self.record, queue) {
                     self.discard(Trash::Record(old));
@@ -595,6 +679,9 @@ impl Engine {
         for d in 0..DECKS {
             if self.channels[d].synced {
                 self.follow(d);
+                if self.sync == SyncMode::Smart {
+                    self.lock(d);
+                }
             }
         }
         let volume = |v: f32| if self.state.board_volume.get() { 1.0 } else { v * v };
@@ -689,6 +776,7 @@ impl Engine {
         s.fade_speed.set(self.crossfade.speed);
         s.fade_reverse.set(self.crossfade.reverse);
         s.fade_off.set(self.crossfade.off);
+        s.sync.store(self.sync as u32, Relaxed);
         s.master.set(self.master);
         s.phones.set(self.phones_volume);
         s.level.set(peak.max(s.level.get() * fall));
@@ -832,6 +920,69 @@ mod tests {
         r.deck(0, C::Load(track(3, 90.0)));
         run(&mut e, 0.1);
         assert_eq!(b.tempo.get(), before);
+    }
+
+    /// Beats between both decks, less than half of one.
+    fn apart(r: &Remote) -> f64 {
+        let [a, b] = [0, 1].map(|d| {
+            let deck = &r.state.decks[d];
+            deck.grid().unwrap().beats_at(deck.position.get())
+        });
+        (a - b - (a - b).round()).abs()
+    }
+
+    #[test]
+    fn smart_sync_does_not_let_go() {
+        let (mut e, r) = Engine::new(RATE);
+        r.send(Command::SyncMode(SyncMode::Smart));
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(1, C::Load(track(2, 100.0)));
+        r.deck(0, C::PlayPause);
+        r.deck(1, C::Sync);
+        r.deck(1, C::PlayPause);
+        run(&mut e, 1.0);
+        assert!(apart(&r) < 0.01, "{}", apart(&r));
+        let [_, b] = &r.state.decks;
+        // It follows the fader of the other deck, and its jumps.
+        r.deck(0, C::Tempo(1.05));
+        r.deck(0, C::Seek(5.21));
+        run(&mut e, 0.5);
+        assert!((b.tempo.get() - 1.26).abs() < 1e-9 && b.synced.get());
+        assert!(apart(&r) < 0.01, "{}", apart(&r));
+        // Its own jumps land on the beat, and short loops keep their place in it.
+        r.deck(1, C::Seek(3.33));
+        r.deck(1, C::ScaleLoop(0.125));
+        r.deck(1, C::ToggleLoop);
+        run(&mut e, 2.0);
+        assert!(b.looping.get());
+        r.deck(1, C::ToggleLoop);
+        run(&mut e, 0.5);
+        assert!(apart(&r) < 0.01, "{}", apart(&r));
+        // A nudge is on purpose.
+        r.deck(1, C::Nudge(0.05));
+        run(&mut e, 1.0);
+        assert!((apart(&r) - 0.105).abs() < 0.03, "{}", apart(&r));
+        // Its own fader lets it go.
+        r.deck(1, C::Tempo(1.0));
+        run(&mut e, 0.1);
+        assert!(!b.synced.get());
+    }
+
+    #[test]
+    fn tempo_sync_leaves_the_beat() {
+        let (mut e, r) = Engine::new(RATE);
+        r.send(Command::SyncMode(SyncMode::Tempo));
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(1, C::Load(track(2, 100.0)));
+        r.deck(0, C::PlayPause);
+        run(&mut e, 0.7);
+        r.deck(1, C::PlayPause);
+        run(&mut e, 0.1);
+        let before = apart(&r);
+        r.deck(1, C::Sync);
+        run(&mut e, 0.01);
+        assert!((r.state.decks[1].tempo.get() - 1.2).abs() < 1e-9);
+        assert!((apart(&r) - before).abs() < 0.02 && before > 0.1);
     }
 
     #[test]

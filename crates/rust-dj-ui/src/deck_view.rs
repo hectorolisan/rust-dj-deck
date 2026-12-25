@@ -10,11 +10,12 @@ use eframe::egui::{
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Column, Key, tap_bpm};
 use rust_dj_core::controller::{PAD_STEMS, PadMode, Panel, next_target};
-use rust_dj_core::deck::{Curve, Grid, HOT_CUES, Motor, STEMS};
-use rust_dj_core::engine::{DeckCommand as C, DeckState, Remote};
+use rust_dj_core::deck::{Curve, Grid, HOT_CUES, MAX_GRID, MIN_GRID, Motor, STEMS};
+use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::stems::Progress;
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const GAP: f32 = 6.0;
@@ -82,6 +83,10 @@ pub struct DeckView {
     drawn: Option<Instant>,
     taps: Vec<f64>,
     tapped: Option<Instant>,
+    /// Dragging the waveform moves its grid instead of the track.
+    pub editing: bool,
+    /// Grid under the hand, saved when it lets go.
+    draft: Option<Grid>,
 }
 
 /// Follows a position that advances in steps, without jitter.
@@ -129,6 +134,40 @@ impl DeckView {
         Ok(())
     }
 
+    /// Hand on the waveform: moves the track or, while it is edited, its grid. Returns whether the library changed.
+    pub fn drag(
+        &mut self,
+        remote: &Remote,
+        deck: usize,
+        library: &Library,
+        drag: &wave::Drag,
+        stretch: bool,
+    ) -> rust_dj_core::Result<bool> {
+        let grid = self.draft.or(remote.state.decks[deck].grid());
+        let (true, Some(grid), Some(loaded)) = (self.editing, grid, &self.loaded) else {
+            if drag.seconds != 0.0 {
+                remote.deck(deck, C::Seek(self.position - drag.seconds));
+            }
+            return Ok(false);
+        };
+        let grid = if stretch {
+            grid.stretch(self.position, drag.at - drag.seconds, drag.seconds)
+        } else {
+            Grid {
+                first: grid.first + drag.seconds,
+                ..grid
+            }
+        };
+        if drag.done {
+            self.draft = None;
+            self.set_grid(remote, deck, library, grid.tidy())?;
+            return Ok(true);
+        }
+        remote.deck(deck, C::Grid(loaded.id, Some(grid)));
+        self.draft = Some(grid);
+        Ok(false)
+    }
+
     fn set_grid(&self, remote: &Remote, deck: usize, library: &Library, grid: Grid) -> rust_dj_core::Result<()> {
         if let Some(loaded) = &self.loaded {
             remote.deck(deck, C::Grid(loaded.id, Some(grid)));
@@ -138,13 +177,8 @@ impl DeckView {
     }
 
     /// Tempo and first beat by hand. Returns whether the library changed.
-    fn grid_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        remote: &Remote,
-        deck: usize,
-        library: &Library,
-    ) -> rust_dj_core::Result<bool> {
+    fn grid_menu(&mut self, ui: &mut egui::Ui, jobs: &Arc<Jobs>, deck: usize) -> rust_dj_core::Result<bool> {
+        let (remote, library) = (&*jobs.remote, &*jobs.library);
         let state = &remote.state.decks[deck];
         let at = state.position.get();
         let grid = state.grid();
@@ -157,7 +191,7 @@ impl DeckView {
                     .add(
                         egui::DragValue::new(&mut bpm)
                             .speed(0.01)
-                            .range(40.0..=250.0)
+                            .range(MIN_GRID..=MAX_GRID)
                             .max_decimals(3),
                     )
                     .changed()
@@ -185,9 +219,18 @@ impl DeckView {
                     }
                 }
             });
-            if ui.button(t("The beat is here", "El beat está aquí")).clicked() {
+            if ui
+                .button(t("A bar starts here", "Aquí empieza un compás"))
+                .on_hover_text(t("Puts a beat under the needle", "Pone un beat bajo la aguja"))
+                .clicked()
+            {
                 new = Some(Grid { first: at, ..g });
             }
+            ui.checkbox(&mut self.editing, t("Edit on the waveform", "Editar en la onda"))
+                .on_hover_text(t(
+                    "Drag the waveform to move the beats. With Shift it stretches them",
+                    "Arrastrar la onda mueve los beats. Con Shift los estira",
+                ));
         }
         if ui.button(t("Tap along", "Marcar el ritmo")).clicked() {
             // Two seconds without a tap start again.
@@ -205,9 +248,13 @@ impl DeckView {
                 new = Some(Grid { bpm, first: at });
             }
         }
-        if let Some(mut grid) = new {
-            grid.first = grid.first.rem_euclid(grid.beat());
-            self.set_grid(remote, deck, library, grid)?;
+        if let Some(id) = state.track()
+            && ui.button(t("Analyze again", "Analizar de nuevo")).clicked()
+        {
+            jobs.find_grid(id);
+        }
+        if let Some(grid) = new {
+            self.set_grid(remote, deck, library, grid.tidy())?;
         }
         Ok(new.is_some())
     }
@@ -218,10 +265,10 @@ impl DeckView {
         ui: &mut egui::Ui,
         p: &Palette,
         deck: usize,
-        jobs: &Jobs,
+        jobs: &Arc<Jobs>,
         panel: &Panel,
     ) -> rust_dj_core::Result<bool> {
-        let (remote, library) = (&*jobs.remote, &*jobs.library);
+        let remote = &*jobs.remote;
         let state = &remote.state.decks[deck];
         let color = deck_color(p, deck);
         let mut changed = Ok(false);
@@ -236,7 +283,7 @@ impl DeckView {
         ));
         Popup::menu(&bpm)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| changed = self.grid_menu(ui, remote, deck, library));
+            .show(|ui| changed = self.grid_menu(ui, jobs, deck));
         let overview = self.loaded.as_ref().map_or(&[][..], |l| &l.overview);
         if let Some(to) = wave::whole(ui, p, color, overview, state, self.position) {
             send(C::Seek(to));
@@ -244,7 +291,7 @@ impl DeckView {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - TEMPO - GAP);
-                transport(ui, p, state, color, &send);
+                transport(ui, p, remote, deck, color);
                 loops(ui, p, state, &send);
                 let rows = [
                     (PadMode::HotCue, hot_cues(ui, p, state, &send)),
@@ -342,7 +389,9 @@ fn held(ui: &egui::Ui, response: &egui::Response, send: impl Fn(bool)) {
     }
 }
 
-fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, send: &impl Fn(C)) {
+fn transport(ui: &mut egui::Ui, p: &Palette, remote: &Remote, deck: usize, color: Color32) {
+    let state = &remote.state.decks[deck];
+    let send = |c| remote.deck(deck, c);
     ui.horizontal(|ui| {
         let size = cell(ui, 3, TRANSPORT);
         let loaded = state.track().is_some();
@@ -353,9 +402,37 @@ fn transport(ui: &mut egui::Ui, p: &Palette, state: &DeckState, color: Color32, 
         if play.show(ui, size).clicked() {
             send(C::PlayPause);
         }
-        if Pad::new("SYNC", color, state.synced.get()).show(ui, size).clicked() {
+        let modes = [
+            (
+                SyncMode::Beat,
+                "Beat",
+                t("tempo and beat, once", "tempo y beat, una vez"),
+            ),
+            (SyncMode::Tempo, "Tempo", t("only the tempo", "solo el tempo")),
+            (
+                SyncMode::Smart,
+                "Smart",
+                t(
+                    "stays on the beat of the other deck",
+                    "sigue pegado al beat del otro deck",
+                ),
+            ),
+        ];
+        let mode = remote.state.sync();
+        let note = modes.iter().find(|m| m.0 == mode).map_or("", |m| m.1);
+        let sync = Pad::new("SYNC", color, state.synced.get()).note(note).show(ui, size);
+        let sync = sync.on_hover_text(t("Right click: how it syncs", "Clic derecho: cómo sincroniza"));
+        if sync.clicked() {
             send(C::Sync);
         }
+        sync.context_menu(|ui| {
+            for (option, name, help) in modes {
+                if ui.radio(mode == option, format!("{name}: {help}")).clicked() {
+                    remote.send(Command::SyncMode(option));
+                    ui.close();
+                }
+            }
+        });
     });
 }
 
@@ -536,6 +613,57 @@ mod tests {
             last = shown;
         }
         assert_eq!(follow(1.0, 30.0, 1.0, 0.016), 30.0);
+    }
+
+    #[test]
+    fn hand_moves_the_track_or_its_grid() {
+        let path = std::env::temp_dir().join(format!("rust-dj-grid-{}.db", std::process::id()));
+        let library = Library::open(&path).unwrap();
+        let id = library.add(std::path::Path::new("a.wav"), &Default::default()).unwrap();
+        let grid = Grid { bpm: 120.0, first: 0.5 };
+        library.set_grid(id, grid).unwrap();
+        let (mut engine, remote) = rust_dj_core::engine::Engine::new(8000);
+        let audio = rust_dj_core::deck::Audio {
+            rate: 1000,
+            frames: vec![[0.0; 2]; 60_000],
+        };
+        let track = rust_dj_core::deck::Track {
+            id,
+            audio,
+            grid: Some(grid),
+            cues: Default::default(),
+        };
+        remote.deck(0, C::Load(Some(Arc::new(track))));
+        let state = &remote.state.decks[0];
+        let mut view = DeckView::default();
+        let mut run = || engine.process(&mut [0.0; 1600], 2);
+        run();
+        view.update(state, &library, 1).unwrap();
+        let hand = |seconds, done| wave::Drag {
+            seconds,
+            at: 10.0,
+            done,
+        };
+        assert!(!view.drag(&remote, 0, &library, &hand(-2.0, false), false).unwrap());
+        run();
+        run();
+        assert!((state.position.get() - 2.5).abs() < 1e-6 && state.grid() == Some(grid));
+        // Several steps before the engine sees any of them.
+        view.editing = true;
+        for _ in 0..3 {
+            assert!(!view.drag(&remote, 0, &library, &hand(0.01, false), false).unwrap());
+        }
+        assert!(view.drag(&remote, 0, &library, &hand(0.0, true), false).unwrap());
+        run();
+        let moved = state.grid().unwrap();
+        assert!((moved.first - 0.53).abs() < 1e-9 && moved.bpm == 120.0);
+        assert_eq!(library.track(id).unwrap().grid, Some(moved));
+        // Shift stretches it.
+        assert!(view.drag(&remote, 0, &library, &hand(0.1, true), true).unwrap());
+        run();
+        assert!(state.grid().unwrap().bpm < 119.0);
+        drop(library);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

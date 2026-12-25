@@ -19,6 +19,12 @@ impl Audio {
     }
 }
 
+/// Beats of a bar.
+pub const BAR: f64 = 4.0;
+/// Tempos that a grid can have, in BPM.
+pub const MIN_GRID: f64 = 40.0;
+pub const MAX_GRID: f64 = 250.0;
+
 /// Constant tempo grid: `first` is the time of a beat.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
@@ -34,6 +40,30 @@ impl Grid {
     /// Beats since `first`.
     pub fn beats_at(&self, pos: f64) -> f64 {
         (pos - self.first) / self.beat()
+    }
+
+    /// The same beats, with `first` in the first bar of the track. Bars start on it.
+    pub fn tidy(self) -> Self {
+        Self {
+            first: self.first.rem_euclid(BAR * self.beat()),
+            ..self
+        }
+    }
+
+    /// Moves the beat at `at` by `by` seconds, stretching the grid around the beat closest to `anchor`.
+    pub fn stretch(self, anchor: f64, at: f64, by: f64) -> Self {
+        let anchor = self.first + self.beats_at(anchor).round() * self.beat();
+        let (from, to) = (at - anchor, at - anchor + by);
+        // Too close to the anchor a pixel would change the tempo a lot.
+        if from.abs() < 0.2 || to / from <= 0.0 {
+            return self;
+        }
+        let bpm = (self.bpm * from / to).clamp(MIN_GRID, MAX_GRID);
+        let beats = self.beats_at(anchor).round();
+        Self {
+            bpm,
+            first: anchor - beats * 60.0 / bpm,
+        }
     }
 }
 
@@ -94,6 +124,9 @@ const SPIN: f64 = 0.004;
 /// Time for a nudge of the jog wheel to fade out.
 const BEND_FADE: f64 = 0.15;
 const MAX_BEND: f64 = 0.4;
+/// Seconds that a synced deck takes to get back on the beat, and the most that it bends for that.
+const CATCH_UP: f64 = 0.15;
+const MAX_CATCH_UP: f64 = 0.04;
 /// Crossfade that hides jumps.
 const JUMP: f64 = 0.005;
 pub const LOOP_BEATS: std::ops::RangeInclusive<f64> = 0.125..=32.0;
@@ -275,6 +308,16 @@ impl Deck {
         }
     }
 
+    /// Plays at its tempo, with nobody holding it back.
+    pub fn steady(&self) -> bool {
+        self.playing && self.preview.is_none() && self.ramp.is_none() && self.hand.is_none()
+    }
+
+    /// Speeds up or slows down until `seconds` are made up.
+    pub fn catch_up(&mut self, seconds: f64) {
+        self.bend = (seconds / CATCH_UP).clamp(-MAX_CATCH_UP, MAX_CATCH_UP);
+    }
+
     pub fn braking(&self) -> bool {
         self.ramp.is_some() && !self.playing
     }
@@ -350,7 +393,7 @@ impl Deck {
     }
 
     /// Brings a position past the end back into the loop.
-    fn wrap(&mut self) {
+    pub fn wrap(&mut self) {
         if let Some((start, end)) = self.bounds
             && self.pos >= end
         {
@@ -531,6 +574,18 @@ mod tests {
         for _ in 0..(seconds * f64::from(RATE)) as usize {
             deck.run(None);
         }
+    }
+
+    #[test]
+    fn grid_is_moved_by_hand() {
+        let grid = Grid { bpm: 120.0, first: 0.1 };
+        // Ten beats after the anchor the beat was 50 ms late.
+        let new = grid.stretch(10.2, 15.1, 0.05);
+        assert!((new.beats_at(10.1) - 20.0).abs() < 1e-9 && (new.beats_at(15.15) - 30.0).abs() < 1e-9);
+        assert_eq!(grid.stretch(10.2, 10.15, 0.05), grid);
+        // The bar is kept, the beat is not only one of four.
+        let tidy = Grid { bpm: 120.0, first: 7.6 }.tidy();
+        assert!((tidy.first - 1.6).abs() < 1e-9);
     }
 
     #[test]

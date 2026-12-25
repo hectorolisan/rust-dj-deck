@@ -95,6 +95,9 @@ impl App {
         if let Some(fade) = settings::parse_crossfade(&library.setting("crossfader")) {
             remote.send(Command::Crossfade(fade));
         }
+        if let Ok(mode) = library.setting("sync").parse::<u32>() {
+            remote.send(Command::SyncMode(mode.into()));
+        }
         let (tx, events) = channel();
         let ctx = cc.egui_ctx.clone();
         let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
@@ -529,12 +532,17 @@ impl App {
 
     fn cockpit(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let remote = self.remote.clone();
-        for (d, view) in self.decks.iter().enumerate() {
+        let mut results = vec![];
+        for (d, view) in self.decks.iter_mut().enumerate() {
             let state = &remote.state.decks[d];
+            // Without a beat there is no grid to edit.
+            view.editing &= state.grid().is_some();
             let columns = view.loaded.as_ref().map_or(&[][..], |l| &l.wave);
             let color = deck_view::deck_color(p, d);
-            if let Some(to) = wave::scrolling(ui, p, color, columns, state, view.position(), 62.0) {
-                remote.deck(d, DeckCommand::Seek(to));
+            let drag = wave::scrolling(ui, p, color, columns, state, view.position(), view.editing);
+            if let Some(drag) = drag {
+                let stretch = ui.input(|i| i.modifiers.shift);
+                results.push(view.drag(&remote, d, &self.library, &drag, stretch));
             }
         }
         let gap = ui.spacing().item_spacing.x;
@@ -542,7 +550,6 @@ impl App {
         const FRAME: f32 = 22.0;
         let side = (ui.available_width() - mixer_view::WIDTH - 2.0 * gap - 3.0 * FRAME) / 2.0;
         let (jobs, panel) = (self.jobs.clone(), self.panel.clone());
-        let mut results = vec![];
         ui.horizontal_top(|ui| {
             for (d, view) in self.decks.iter_mut().enumerate() {
                 if d == 1 {
@@ -664,6 +671,8 @@ impl eframe::App for App {
         self.recorder = None;
         let fade = settings::crossfade_text(&self.remote.state.crossfade());
         let _ = self.library.set_setting("crossfader", &fade);
+        let sync = self.remote.state.sync() as u32;
+        let _ = self.library.set_setting("sync", &sync.to_string());
         for d in 0..DECKS {
             let motor = self.remote.state.decks[d].motor();
             let _ = self

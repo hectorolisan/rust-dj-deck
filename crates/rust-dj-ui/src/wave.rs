@@ -1,5 +1,6 @@
 //! Waveforms: the one that scrolls under the needle and the overview of the whole track.
 
+use crate::i18n::t;
 use crate::theme::Palette;
 use eframe::egui::{self, Color32, Mesh, Rect, Sense, Shape, Stroke, pos2, vec2};
 use rust_dj_core::analysis::{Column, WAVE_RATE};
@@ -47,10 +48,20 @@ fn colors(p: &Palette, deck: Color32) -> [Color32; 3] {
     ]
 }
 
+const HEIGHT: f32 = 62.0;
 /// Seconds on screen on each side of the needle at normal speed.
 const REACH: f64 = 4.0;
 
-/// The track around `position`. Drag to move it. Returns the seconds to jump to.
+/// Hand on a waveform.
+pub struct Drag {
+    /// Seconds that it moved since the last frame, positive towards the end of the track.
+    pub seconds: f64,
+    /// Time of the track under the pointer.
+    pub at: f64,
+    pub done: bool,
+}
+
+/// The track around `position`.
 pub fn scrolling(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -58,9 +69,9 @@ pub fn scrolling(
     wave: &[Column],
     deck: &DeckState,
     position: f64,
-    height: f32,
-) -> Option<f64> {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::drag());
+    editing: bool,
+) -> Option<Drag> {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8, p.card);
     let tempo = deck.tempo.get();
@@ -123,8 +134,23 @@ pub fn scrolling(
         }
     }
     painter.vline(rect.center().x, rect.y_range(), Stroke::new(2.0, p.tint("red")));
-    let drag = f64::from(response.drag_delta().x);
-    (drag != 0.0).then_some(position - drag * per_px)
+    if editing {
+        let help = t(
+            "Grid: drag to move the beats, Shift + drag to stretch them",
+            "Rejilla: arrastrar mueve los beats, Shift + arrastrar los estira",
+        );
+        painter.rect_stroke(rect, 8, Stroke::new(1.5, p.tint("yellow")), egui::StrokeKind::Inside);
+        let text = painter.layout_no_wrap(help.into(), egui::FontId::proportional(10.0), p.fg);
+        let place = rect.left_bottom() + vec2(8.0, -6.0 - text.size().y);
+        painter.rect_filled(Rect::from_min_size(place, text.size()).expand(3.0), 3, p.card);
+        painter.galley(place, text, p.fg);
+    }
+    let pointer = response.interact_pointer_pos()?;
+    Some(Drag {
+        seconds: f64::from(response.drag_delta().x) * per_px,
+        at: position + f64::from(pointer.x - rect.center().x) * per_px,
+        done: response.drag_stopped(),
+    })
 }
 
 fn lines(painter: &egui::Painter, p: &Palette, rect: Rect, grid: Grid, from: f64, to: f64, x_of: impl Fn(f64) -> f32) {
