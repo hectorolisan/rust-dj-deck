@@ -429,6 +429,7 @@ mod tests {
                     loops: Default::default(),
                     flip: vec![],
                     flip_auto: false,
+                    loudness: None,
                 };
                 remote.deck(d, C::Load(Some(Arc::new(track))));
             }

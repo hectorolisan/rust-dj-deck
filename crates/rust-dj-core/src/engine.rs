@@ -13,6 +13,9 @@ pub const DECKS: usize = 2;
 pub const SAMPLES: usize = 8;
 /// Beat length for the echo of a track without BPM.
 const DEFAULT_BEAT: f64 = 0.5;
+/// LUFS that the auto gain gives to every track, and the most that it lowers or raises them, in dB.
+const LOUDNESS: f32 = -10.0;
+const AUTO_GAIN: std::ops::RangeInclusive<f32> = -12.0..=6.0;
 
 pub enum DeckCommand {
     Load(Option<Arc<Track>>),
@@ -43,6 +46,8 @@ pub enum DeckCommand {
     FlipStop,
     FlipAuto(bool),
     FlipClear,
+    /// The track goes on underneath loops, held hot cues and the hand.
+    Slip(bool),
     KeyLock(bool),
     /// Semitones.
     KeyShift(i32),
@@ -63,6 +68,10 @@ pub enum DeckCommand {
     Volume(f32),
     Pfl,
     Fx(usize, bool),
+    /// From 0 to 1.
+    FxAmount(usize, f32),
+    /// Beats between repeats, up to one.
+    EchoBeats(f64),
     /// Next stem for the effects, after the last one comes the whole track.
     FxTarget(Option<usize>),
     Mute(usize, bool),
@@ -78,12 +87,42 @@ pub enum Command {
     Master(f32),
     /// Volume of the headphones.
     Phones(f32),
+    /// What the headphones play: from 0, the decks that are cued, to 1, the mix.
+    CueMix(f32),
+    /// The cue in the left ear and the mix in the right one.
+    SplitCue(bool),
+    /// Every track with the same loudness.
+    AutoGain(bool),
     LoadSample(usize, Option<Arc<Audio>>),
+    /// A loop that plays stops.
     PlaySample(usize),
     StopSample(usize),
+    SampleMode(usize, SampleMode),
     /// Queue that gets the mix, until there is none.
     Record(Option<Producer<Frame>>),
     SyncMode(SyncMode),
+}
+
+/// How a sample plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SampleMode {
+    pub volume: f32,
+    pub looped: bool,
+    /// Starts on the beat of the deck that is heard. A loop also takes its tempo.
+    pub sync: bool,
+    /// In the headphones instead of the mix.
+    pub phones: bool,
+}
+
+impl Default for SampleMode {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            looped: false,
+            sync: false,
+            phones: false,
+        }
+    }
 }
 
 /// Sounds the callback is done with, freed elsewhere.
@@ -174,6 +213,7 @@ pub struct DeckState {
     flip: Leaps,
     flip_mode: AtomicU32,
     pub flip_auto: Flag,
+    pub slip: Flag,
     pub key_lock: Flag,
     key_shift: AtomicI32,
     pub looping: Flag,
@@ -186,6 +226,8 @@ pub struct DeckState {
     pub volume: F32,
     pub pfl: Flag,
     pub fx: [Flag; FX],
+    pub fx_amount: [F32; FX],
+    pub echo_beats: F64,
     fx_target: AtomicU32,
     pub has_stems: Flag,
     pub muted: [Flag; STEMS],
@@ -263,6 +305,14 @@ impl DeckState {
 }
 
 #[derive(Default)]
+struct SampleState {
+    volume: F32,
+    looped: Flag,
+    sync: Flag,
+    phones: Flag,
+}
+
+#[derive(Default)]
 pub struct State {
     pub decks: [DeckState; DECKS],
     pub crossfader: F32,
@@ -272,10 +322,14 @@ pub struct State {
     fade_off: Flag,
     pub master: F32,
     pub phones: F32,
+    pub cue_mix: F32,
+    pub split_cue: Flag,
+    pub auto_gain: Flag,
     /// The sound card of the board applies its own master and headphone knobs: here they are only shown.
     pub board_volume: Flag,
     pub level: F32,
     pub samples: [Flag; SAMPLES],
+    sample_modes: [SampleState; SAMPLES],
     /// The disk was too slow and the recording lost some sound.
     pub record_gap: Flag,
     sync: AtomicU32,
@@ -298,6 +352,16 @@ impl State {
             speed: self.fade_speed.get(),
             reverse: self.fade_reverse.get(),
             off: self.fade_off.get(),
+        }
+    }
+
+    pub fn sample_mode(&self, i: usize) -> SampleMode {
+        let s = &self.sample_modes[i];
+        SampleMode {
+            volume: s.volume.get(),
+            looped: s.looped.get(),
+            sync: s.sync.get(),
+            phones: s.phones.get(),
         }
     }
 
@@ -356,6 +420,12 @@ impl Remote {
 fn knob_gain(knob: f32, max: f32) -> f32 {
     let k = knob.clamp(0.0, 1.0) * 2.0;
     if k <= 1.0 { k * k } else { 1.0 + (k - 1.0) * (max - 1.0) }
+}
+
+/// Gain that takes a track to the loudness of all the others.
+fn auto_gain(loudness: f32) -> f32 {
+    let db = (LOUDNESS - loudness).clamp(*AUTO_GAIN.start(), *AUTO_GAIN.end());
+    10f32.powf(db / 20.0)
 }
 
 /// How the crossfader goes from one deck to the other.
@@ -424,60 +494,29 @@ impl From<u32> for SyncMode {
 /// Frames of silence after which the filters of a deck rest.
 const RING: u32 = 1000;
 
-struct Channel {
-    deck: Deck,
-    synced: bool,
-    /// The jog wheel moved the beat on purpose: SYNC leaves it there.
-    slipped: bool,
-    trim: f32,
-    trim_level: Smooth,
-    eq_knobs: [f32; 2],
+/// Low and high knobs and filter. A deck has two: one for what goes to the effects and one for the rest.
+struct Strip {
     eq: Eq,
     filter: Filter,
-    volume: f32,
-    level: Smooth,
-    pfl: bool,
-    fx_on: [bool; FX],
-    fx_target: Option<usize>,
-    fx: Fx,
-    peak: f32,
     /// Frames without any sound.
     quiet: u32,
 }
 
-impl Channel {
+impl Strip {
     fn new(rate: f32) -> Self {
         Self {
-            deck: Deck::new(rate),
-            synced: false,
-            slipped: false,
-            trim: 0.5,
-            trim_level: Smooth::new(1.0, 5.0, rate),
-            eq_knobs: [0.5; 2],
             eq: Eq::new(rate),
             filter: Filter::new(rate),
-            volume: 1.0,
-            level: Smooth::new(1.0, 3.0, rate),
-            pfl: false,
-            fx_on: [false; FX],
-            fx_target: None,
-            fx: Fx::new(rate),
-            peak: 0.0,
             quiet: 0,
         }
     }
 
-    /// Sound before the fader.
-    fn run(&mut self, beat: f32) -> Frame {
-        let (wet, dry) = self.deck.run(self.fx_target.filter(|_| self.deck.stems.is_some()));
-        let x = add(self.fx.run(wet, beat), dry);
+    fn run(&mut self, x: Frame) -> Frame {
         // The filters ring for a moment and then go down to numbers so small that they are very slow.
         let silent = x == [0.0; 2];
         if silent && self.quiet > RING {
             return x;
         }
-        let x = scale(x, self.trim_level.next());
-        self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
         let x = self.eq.run(x);
         let x = self.filter.run(x);
         self.quiet = if silent && x.iter().all(|v| v.abs() < SILENT) {
@@ -489,9 +528,70 @@ impl Channel {
     }
 }
 
+struct Channel {
+    deck: Deck,
+    synced: bool,
+    /// The jog wheel moved the beat on purpose: SYNC leaves it there.
+    slipped: bool,
+    trim: f32,
+    trim_level: Smooth,
+    /// What the auto gain does to this track.
+    auto: f32,
+    auto_level: Smooth,
+    eq_knobs: [f32; 2],
+    strips: [Strip; 2],
+    volume: f32,
+    level: Smooth,
+    pfl: bool,
+    fx_on: [bool; FX],
+    fx_target: Option<usize>,
+    fx: Fx,
+    peak: f32,
+}
+
+impl Channel {
+    fn new(rate: f32) -> Self {
+        Self {
+            deck: Deck::new(rate),
+            synced: false,
+            slipped: false,
+            trim: 0.5,
+            trim_level: Smooth::new(1.0, 5.0, rate),
+            auto: 1.0,
+            auto_level: Smooth::new(1.0, 5.0, rate),
+            eq_knobs: [0.5; 2],
+            strips: std::array::from_fn(|_| Strip::new(rate)),
+            volume: 1.0,
+            level: Smooth::new(1.0, 3.0, rate),
+            pfl: false,
+            fx_on: [false; FX],
+            fx_target: None,
+            fx: Fx::new(rate),
+            peak: 0.0,
+        }
+    }
+
+    /// Sound before the fader: what goes to the effects after it, and the rest.
+    fn run(&mut self) -> (Frame, Frame) {
+        let (wet, dry) = self.deck.run(self.fx_target.filter(|_| self.deck.stems.is_some()));
+        let wet = self.fx.crush(wet);
+        let gain = self.trim_level.next() * self.auto_level.next();
+        let (wet, dry) = (scale(wet, gain), scale(dry, gain));
+        let [l, r] = add(wet, dry);
+        self.peak = self.peak.max(l.abs()).max(r.abs());
+        let [first, second] = &mut self.strips;
+        (first.run(wet), second.run(dry))
+    }
+}
+
 struct Sampler {
     sound: Option<Arc<Audio>>,
+    /// Frame that plays. Before 0 it waits for the beat.
     at: Option<f64>,
+    mode: SampleMode,
+    level: Smooth,
+    /// Frames that it moves for each one that goes out.
+    step: f64,
 }
 
 /// Channels 3-4 are the headphones of a controller. With more channels they are speakers of a home theater.
@@ -513,6 +613,9 @@ pub struct Engine {
     master_level: Smooth,
     phones_volume: f32,
     phones_level: Smooth,
+    cue_mix: Smooth,
+    split_cue: bool,
+    auto_gain: bool,
     samplers: [Sampler; SAMPLES],
     limiter: Limiter,
     phones: Limiter,
@@ -541,7 +644,16 @@ impl Engine {
             master_level: Smooth::new(1.0, 5.0, rate),
             phones_volume: 1.0,
             phones_level: Smooth::new(1.0, 5.0, rate),
-            samplers: std::array::from_fn(|_| Sampler { sound: None, at: None }),
+            cue_mix: Smooth::new(0.0, 5.0, rate),
+            split_cue: false,
+            auto_gain: false,
+            samplers: std::array::from_fn(|_| Sampler {
+                sound: None,
+                at: None,
+                mode: SampleMode::default(),
+                level: Smooth::new(1.0, 5.0, rate),
+                step: 1.0,
+            }),
             limiter: Limiter::new(rate),
             phones: Limiter::new(rate),
             record: None,
@@ -658,6 +770,8 @@ impl Engine {
         let ch = &mut self.channels[d];
         match command {
             C::Load(track) => {
+                let loudness = track.as_ref().and_then(|t| t.loudness);
+                ch.auto = loudness.map_or(1.0, auto_gain);
                 let (track, stems) = ch.deck.load(track);
                 // The other one may be playing: it keeps its tempo.
                 self.channels[1 - d].synced = false;
@@ -717,6 +831,7 @@ impl Engine {
             C::FlipStop => ch.deck.stop_flip(),
             C::FlipAuto(on) => ch.deck.flip_auto = on,
             C::FlipClear => ch.deck.clear_flip(),
+            C::Slip(on) => ch.deck.set_slip(on),
             C::KeyLock(on) => ch.deck.key_lock = on,
             C::KeyShift(semitones) => ch.deck.set_shift(semitones),
             C::Quantize(beats) => ch.deck.quantize = beats.clamp(0.0, 4.0),
@@ -752,9 +867,15 @@ impl Engine {
             }
             C::Eq(band, knob) => {
                 ch.eq_knobs[band] = knob;
-                ch.eq.gains[band].target = knob_gain(knob, 2.0);
+                for strip in &mut ch.strips {
+                    strip.eq.gains[band].target = knob_gain(knob, 2.0);
+                }
             }
-            C::Filter(knob) => ch.filter.knob.target = knob.clamp(0.0, 1.0) * 2.0 - 1.0,
+            C::Filter(knob) => {
+                for strip in &mut ch.strips {
+                    strip.filter.knob.target = knob.clamp(0.0, 1.0) * 2.0 - 1.0;
+                }
+            }
             C::Volume(volume) => {
                 ch.volume = volume;
                 ch.level.target = volume * volume;
@@ -764,6 +885,8 @@ impl Engine {
                 ch.fx_on[slot] = on;
                 ch.fx.set(slot, on);
             }
+            C::FxAmount(slot, amount) => ch.fx.set_amount(slot, amount),
+            C::EchoBeats(beats) => ch.fx.echo_beats = beats.clamp(0.125, 1.0),
             C::FxTarget(target) => ch.fx_target = target,
             C::Mute(stem, on) => ch.deck.muted[stem] = on,
             C::Solo(stem) => {
@@ -791,7 +914,23 @@ impl Engine {
                     self.discard(Trash::Audio(old));
                 }
             }
-            Command::PlaySample(i) => self.samplers[i].at = Some(0.0),
+            Command::CueMix(v) => self.cue_mix.target = v.clamp(0.0, 1.0),
+            Command::SplitCue(on) => self.split_cue = on,
+            Command::AutoGain(on) => self.auto_gain = on,
+            Command::PlaySample(i) => {
+                let beat = self.leader().filter(|_| self.samplers[i].mode.sync);
+                let s = &mut self.samplers[i];
+                let stops = s.mode.looped && s.at.is_some();
+                let rate = s.sound.as_ref().map_or(0.0, |s| f64::from(s.rate));
+                // A press slightly late still belongs to its beat.
+                let late = beat.map_or(0.0, |(beats, beat)| (beats - (beats - 0.1).ceil()) * beat);
+                s.at = (!stops).then_some(late * rate);
+            }
+            Command::SampleMode(i, mode) => {
+                let volume = mode.volume.clamp(0.0, 1.0);
+                self.samplers[i].mode = SampleMode { volume, ..mode };
+                self.samplers[i].level.target = volume * volume;
+            }
             Command::StopSample(i) => self.samplers[i].at = None,
             Command::SyncMode(mode) => self.sync = mode,
             Command::Record(queue) => {
@@ -802,21 +941,45 @@ impl Engine {
         }
     }
 
-    fn samples(&mut self) -> Frame {
-        let mut sum = [0.0; 2];
+    /// Deck that is heard the most: beats since the start of its grid, and seconds of one as it sounds.
+    fn leader(&self) -> Option<(f64, f64)> {
+        let gains = self.crossfade.gains(self.crossfader);
+        let decks = self.channels.iter().zip(gains).filter(|(ch, _)| ch.deck.playing);
+        let heard = decks.filter_map(|(ch, gain)| Some((ch.level.target * gain, &ch.deck, ch.deck.grid?)));
+        let (_, deck, grid) = heard.max_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some((grid.beats_at(deck.pos), grid.beat() / deck.tempo))
+    }
+
+    /// The loops on the beat last a power of two of beats, the closest to what they are.
+    fn pace_samples(&mut self) {
+        let beat = self.leader().map(|l| l.1);
+        for s in &mut self.samplers {
+            let Some(sound) = &s.sound else { continue };
+            let fit = beat.filter(|_| s.mode.sync && s.mode.looped).map_or(1.0, |beat| {
+                let beats = sound.seconds() / beat;
+                beats / beats.log2().round().exp2()
+            });
+            s.step = f64::from(sound.rate) / f64::from(self.rate) * fit;
+        }
+    }
+
+    /// Next frame of the samples for the mix and for the headphones.
+    fn samples(&mut self) -> (Frame, Frame) {
+        let mut sums = ([0.0; 2], [0.0; 2]);
         for s in &mut self.samplers {
             let (Some(sound), Some(at)) = (&s.sound, s.at) else {
                 continue;
             };
-            match sound.frame(at as usize) {
-                Some(frame) => {
-                    sum = add(sum, frame);
-                    s.at = Some(at + f64::from(sound.rate) / f64::from(self.rate));
-                }
-                None => s.at = None,
-            }
+            let to = if s.mode.phones { &mut sums.1 } else { &mut sums.0 };
+            *to = add(*to, scale(sound.at(at), s.level.next()));
+            let (next, end) = (at + s.step, sound.frames.len() as f64);
+            s.at = if next < end {
+                Some(next)
+            } else {
+                (s.mode.looped && end > s.step).then_some(next - end)
+            };
         }
-        sum
+        sums
     }
 
     /// Fills an interleaved block. Channels 1-2 are the master and 3-4 the headphones.
@@ -840,23 +1003,34 @@ impl Engine {
         for (fade, gain) in self.fade.iter_mut().zip(gains) {
             fade.target = gain;
         }
+        for ch in &mut self.channels {
+            ch.auto_level.target = if self.auto_gain { ch.auto } else { 1.0 };
+        }
+        self.pace_samples();
         let beats: [f32; DECKS] = std::array::from_fn(|d| {
             let deck = &self.channels[d].deck;
             deck.grid.map_or(DEFAULT_BEAT, |g| g.beat() / deck.tempo) as f32
         });
         let mut peak = 0.0f32;
         for frame in out.chunks_exact_mut(channels) {
-            let mut master = self.samples();
-            let mut cued = [0.0; 2];
+            let (mut mix, mut cued) = self.samples();
             for ((ch, fade), beat) in self.channels.iter_mut().zip(&mut self.fade).zip(beats) {
-                let x = ch.run(beat);
+                let (wet, dry) = ch.run();
                 if ch.pfl {
-                    cued = add(cued, x);
+                    cued = add(cued, add(wet, dry));
                 }
-                master = add(master, scale(x, ch.level.next() * fade.next()));
+                let gain = ch.level.next() * fade.next();
+                mix = add(mix, add(ch.fx.run(scale(wet, gain), beat), scale(dry, gain)));
             }
-            let master = scale(master, self.master_level.next());
-            let phones = scale(cued, self.phones_level.next());
+            let master = scale(mix, self.master_level.next());
+            // In the middle both are in full.
+            let way = self.cue_mix.next() * 2.0;
+            let phones = if self.split_cue {
+                [cued, mix].map(|x| (x[0] + x[1]) * 0.5)
+            } else {
+                add(scale(cued, (2.0 - way).min(1.0)), scale(mix, way.min(1.0)))
+            };
+            let phones = scale(phones, self.phones_level.next());
             let master = self.limiter.run(master);
             peak = peak.max(master[0].abs()).max(master[1].abs());
             if self.record.as_mut().is_some_and(|r| r.push(master).is_err()) {
@@ -912,6 +1086,7 @@ impl Engine {
             }
             s.flip_mode.store(deck.flip_mode() as u32, Relaxed);
             s.flip_auto.set(deck.flip_auto);
+            s.slip.set(deck.slip());
             s.key_lock.set(deck.key_lock);
             s.key_shift.store(deck.shift(), Relaxed);
             s.slice.store(deck.slicing().map_or(0, |i| i as u32 + 1), Relaxed);
@@ -921,16 +1096,18 @@ impl Engine {
             s.loop_end.set(end);
             s.loop_start.set(start);
             s.trim.set(ch.trim);
-            s.filter.set((ch.filter.knob.target + 1.0) / 2.0);
+            s.filter.set((ch.strips[0].filter.knob.target + 1.0) / 2.0);
             s.volume.set(ch.volume);
             s.pfl.set(ch.pfl);
             s.fx_target.store(ch.fx_target.unwrap_or(STEMS) as u32, Relaxed);
+            s.echo_beats.set(ch.fx.echo_beats);
             s.has_stems.set(deck.stems.is_some());
             for i in 0..2 {
                 s.eq[i].set(ch.eq_knobs[i]);
             }
             for i in 0..FX {
                 s.fx[i].set(ch.fx_on[i]);
+                s.fx_amount[i].set(ch.fx.amount(i));
             }
             for i in 0..STEMS {
                 s.muted[i].set(deck.muted[i]);
@@ -947,6 +1124,21 @@ impl Engine {
         s.sync.store(self.sync as u32, Relaxed);
         s.master.set(self.master);
         s.phones.set(self.phones_volume);
+        s.cue_mix.set(self.cue_mix.target);
+        s.split_cue.set(self.split_cue);
+        s.auto_gain.set(self.auto_gain);
+        for (s, sampler) in s.sample_modes.iter().zip(&self.samplers) {
+            let SampleMode {
+                volume,
+                looped,
+                sync,
+                phones,
+            } = sampler.mode;
+            s.volume.set(volume);
+            s.looped.set(looped);
+            s.sync.set(sync);
+            s.phones.set(phones);
+        }
         s.level.set(peak.max(s.level.get() * fall));
         for (flag, sampler) in s.samples.iter().zip(&self.samplers) {
             flag.set(sampler.at.is_some());
@@ -972,6 +1164,7 @@ mod tests {
             loops: [None; LOOPS],
             flip: vec![],
             flip_auto: false,
+            loudness: None,
         }))
     }
 
@@ -1249,8 +1442,107 @@ mod tests {
             assert!((run(&mut e, 1.0)[0] - 0.25).abs() < 0.01);
             r.deck(0, C::PlayPause);
             run(&mut e, 1.0);
-            assert!(e.channels[0].quiet > RING);
+            assert!(e.channels[0].strips[0].quiet > RING);
         }
+    }
+
+    #[test]
+    fn auto_gain_evens_the_tracks() {
+        let (mut e, r) = Engine::new(RATE);
+        let mut quiet = Arc::into_inner(track(1, 120.0).unwrap()).unwrap();
+        quiet.loudness = Some(LOUDNESS - 3.0);
+        r.deck(0, C::Load(Some(Arc::new(quiet))));
+        r.deck(0, C::PlayPause);
+        assert!((run(&mut e, 0.5)[0] - 0.25).abs() < 0.01);
+        r.send(Command::AutoGain(true));
+        assert!((run(&mut e, 0.5)[0] - 0.353).abs() < 0.01);
+        assert!(r.state.auto_gain.get());
+        assert!((auto_gain(-40.0) - 1.995).abs() < 0.01);
+        // Of a track that was not measured it knows nothing.
+        r.deck(0, C::Load(track(2, 120.0)));
+        r.deck(0, C::PlayPause);
+        assert!((run(&mut e, 0.5)[0] - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn headphones_mix_the_cue_and_the_master() {
+        let (mut e, r) = Engine::new(RATE);
+        for (d, side) in [0.0, 1.0].into_iter().enumerate() {
+            r.deck(d, C::Load(track(d as i64 + 1, 120.0)));
+            r.deck(d, C::PlayPause);
+            r.deck(d, C::Volume(side));
+        }
+        r.deck(0, C::Pfl);
+        r.deck(1, C::Trim(0.25));
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        // The cued one sounds at 0.25 and the mix at a quarter of that.
+        let mut phones = |mix: f32, split: bool| {
+            r.send(Command::CueMix(mix));
+            r.send(Command::SplitCue(split));
+            let out = run(&mut e, 0.5);
+            [out[2], out[3]]
+        };
+        assert!(near(phones(0.0, false)[0], 0.25));
+        assert!(near(phones(0.5, false)[0], 0.3125));
+        assert!(near(phones(1.0, false)[0], 0.0625));
+        let [left, right] = phones(0.0, true);
+        assert!(near(left, 0.25) && near(right, 0.0625));
+    }
+
+    #[test]
+    fn echo_goes_on_after_the_fader() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::PlayPause);
+        run(&mut e, 1.0);
+        r.deck(0, C::Fx(0, true));
+        run(&mut e, 1.0);
+        r.deck(0, C::Volume(0.0));
+        assert!(run(&mut e, 0.3)[0].abs() > 0.05);
+        assert!(run(&mut e, 10.0)[0].abs() < 1e-3);
+        // Without the echo the fader just closes.
+        r.deck(0, C::Fx(0, false));
+        r.deck(0, C::Volume(1.0));
+        run(&mut e, 1.0);
+        r.deck(0, C::Volume(0.0));
+        assert!(run(&mut e, 0.3)[0].abs() < 1e-3);
+    }
+
+    #[test]
+    fn samples_loop_on_the_beat() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::PlayPause);
+        run(&mut e, 0.7);
+        // A bit more than two seconds: four beats at 120.
+        let sound = Audio::new(RATE, vec![[0.5; 2]; 90_000]);
+        r.send(Command::LoadSample(0, Some(Arc::new(sound))));
+        let mode = SampleMode {
+            volume: 0.5,
+            looped: true,
+            sync: true,
+            phones: true,
+        };
+        r.send(Command::SampleMode(0, mode));
+        r.send(Command::PlaySample(0));
+        run(&mut e, 0.02);
+        assert_eq!(r.state.sample_mode(0), mode);
+        // The deck started on its beat, so the next one comes at one second.
+        assert!(e.samplers[0].at.unwrap() < 0.0);
+        run(&mut e, 0.2);
+        assert_eq!(e.samplers[0].at.map(|at| at < 0.0), Some(true));
+        let out = run(&mut e, 0.2);
+        assert!((out[2] - 0.125).abs() < 0.01 && (out[0] - 0.25).abs() < 0.01);
+        // It keeps the beat after going round.
+        run(&mut e, 4.0);
+        let place = e.samplers[0].at.unwrap() / 90_000.0 * 4.0;
+        let beats = e.leader().unwrap().0;
+        let gap = place - beats;
+        assert!((gap - gap.round()).abs() < 0.02, "{gap}");
+        // Pressed again, it stops.
+        r.send(Command::PlaySample(0));
+        run(&mut e, 0.02);
+        assert!(!r.state.samples[0].get());
     }
 
     #[test]

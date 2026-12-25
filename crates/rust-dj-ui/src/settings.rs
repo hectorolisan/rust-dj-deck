@@ -109,6 +109,7 @@ pub struct Shown {
     pub pads: bool,
     pub loops: bool,
     pub quantize: bool,
+    pub slip: bool,
     /// Modes of the pads, after the hot cues.
     pub modes: [bool; 4],
     pub views: [bool; 4],
@@ -122,7 +123,7 @@ impl Default for Shown {
 
 impl Shown {
     /// The pads, the loops and the horizontal waveforms: the rest is for who turns it on.
-    const START: &str = "11000001000";
+    const START: &str = "110000010000";
 
     pub fn parse(text: &str) -> Self {
         let on = |i: usize| text.as_bytes().get(i).or(Self::START.as_bytes().get(i)) == Some(&b'1');
@@ -130,6 +131,8 @@ impl Shown {
             pads: on(0),
             loops: on(1),
             quantize: on(2),
+            // New ones go at the end, or the saved ones would move.
+            slip: on(11),
             modes: std::array::from_fn(|i| on(3 + i)),
             views: std::array::from_fn(|i| on(7 + i)),
         };
@@ -140,7 +143,7 @@ impl Shown {
 
     pub fn text(&self) -> String {
         let all = [self.pads, self.loops, self.quantize].into_iter();
-        let all = all.chain(self.modes).chain(self.views);
+        let all = all.chain(self.modes).chain(self.views).chain([self.slip]);
         all.map(|on| if on { '1' } else { '0' }).collect()
     }
 }
@@ -169,7 +172,8 @@ fn toggles(ui: &mut egui::Ui, p: &Palette, name: &str, options: Vec<(&str, &mut 
 
 pub fn shown(ui: &mut egui::Ui, p: &Palette, shown: &mut Shown) {
     let quantize = ("Quantize", &mut shown.quantize);
-    let rows = vec![("Pads", &mut shown.pads), ("Loop", &mut shown.loops), quantize];
+    let slip = ("Slip", &mut shown.slip);
+    let rows = vec![("Pads", &mut shown.pads), ("Loop", &mut shown.loops), quantize, slip];
     toggles(ui, p, "Decks", rows);
     let names = [t("Jump", "Saltos"), "Slicer", "Loops", "Flip"];
     let modes = names.into_iter().zip(&mut shown.modes).collect();
@@ -300,6 +304,7 @@ mod tests {
         assert!(shown.pads && shown.loops && !shown.quantize && shown.modes == [false; 4]);
         assert_eq!(shown.views, [true, false, false, false]);
         shown.loops = false;
+        shown.slip = true;
         shown.modes[2] = true;
         shown.views = [false, false, true, false];
         assert_eq!(Shown::parse(&shown.text()), shown);

@@ -30,12 +30,12 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, flip, beat jump, slicer, quantize, key lock and shift, scratch and pitch bend |
+| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, flip, beat jump, slicer, slip, quantize, key lock and shift, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
-| Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue and volume, and master limiter |
-| Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
+| Mixer | Every track at the same loudness (can be turned off in the settings), gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue, volume, cue/mix and split, and master limiter |
+| Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem. Right click one for its amount, and for the beats of the echo |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
-| Sampler | 8 one-shot pads. The first four come with an airhorn, a siren, a subdrop and a sweep up, made by the app itself; right click a pad to change or remove its sound |
+| Sampler | 8 pads, each with its volume, once or in a loop, on the beat, and in the mix or only in the headphones: right click one to choose. The first four come with an airhorn, a siren, a subdrop and a sweep up, made by the app itself; the same menu changes or removes the sound |
 | Recording | Saves the mix to a 24-bit WAV, in `Rust DJ Deck` inside your music folder or wherever you choose |
 | Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
 | Languages | English and Spanish, in the settings |
@@ -58,13 +58,18 @@ beats), **Extended** (higher, with a smaller library) or **Vertical** (at both s
 key by semitones, or to one that mixes with the other deck.
 
 **On screen**, in the settings, chooses which rows of the decks, modes of the pads and views of the waveforms are there. At first only the hot cues,
-the loop buttons and the horizontal waveforms: turn on there jump, slicer, loops, flip, quantize and the other views. HOT CUE skips the modes that are off.
+the loop buttons and the horizontal waveforms: turn on there jump, slicer, loops, flip, quantize, slip and the other views. HOT CUE skips the modes that are off.
 
 **Flip** records your jumps, loops and slices of a track and makes them again, to play your own edit of it. It is saved with the track.
 
 **Video**: with [ffmpeg](https://ffmpeg.org) installed and in the `PATH`, the library also takes MP4, MKV, MOV, WebM and AVI. A video with the
 name of a song next to it, like `song.mp3` and `song.mp4`, plays with it too. The **Video** button shows up with the first one that you load and
 opens a window for a second screen, where the faders and the crossfader mix the pictures. Double click makes it fill the screen.
+
+**SLIP** leaves the track going on underneath: after a loop, a hot cue that you held or a scratch, it comes back where it would be.
+
+The echo and the reverb come after the fader, so their tails go on when you close it. For that reason the headphones do not play them in the cue: use
+the slider under the headphones buttons to hear the mix too, or **SPLIT** to have the cue in one ear and the mix in the other.
 
 **Q** (quantize) rounds cues and loops to the beat, and keeps the rhythm when it jumps to them. Right click chooses how much.
 

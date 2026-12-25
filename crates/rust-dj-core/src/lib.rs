@@ -15,7 +15,7 @@ pub mod stems;
 mod stretch;
 pub mod video;
 
-pub use dsp::FX_NAMES;
+pub use dsp::{ECHO_BEATS, FX_AMOUNT, FX_NAMES};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;

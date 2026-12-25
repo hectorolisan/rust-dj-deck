@@ -38,7 +38,7 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 /// Changes since the first version, in order: each one takes the library a version further.
-const CHANGES: [&str; 2] = [
+const CHANGES: [&str; 3] = [
     "CREATE TABLE loops (
     track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL,
@@ -52,9 +52,11 @@ const CHANGES: [&str; 2] = [
     leaps TEXT NOT NULL,
     auto INTEGER NOT NULL
 );",
+    // In LUFS.
+    "ALTER TABLE tracks ADD COLUMN loudness REAL;",
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: i64,
     pub path: PathBuf,
@@ -64,6 +66,8 @@ pub struct Row {
     pub seconds: Option<f64>,
     pub grid: Option<Grid>,
     pub key: Option<Key>,
+    /// In LUFS, `None` until it is measured.
+    pub loudness: Option<f32>,
 }
 
 pub struct Playlist {
@@ -73,7 +77,7 @@ pub struct Playlist {
 
 pub struct Library(Mutex<Connection>);
 
-const COLUMNS: &str = "id, path, title, artist, seconds, bpm, first_beat, key";
+const COLUMNS: &str = "id, path, title, artist, seconds, bpm, first_beat, key, loudness";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let (bpm, first): (Option<f64>, Option<f64>) = (r.get(5)?, r.get(6)?);
@@ -85,6 +89,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         seconds: r.get(4)?,
         grid: bpm.zip(first).map(|(bpm, first)| Grid { bpm, first }),
         key: r.get::<_, Option<u8>>(7)?.and_then(Key::new),
+        loudness: r.get(8)?,
     })
 }
 
@@ -162,16 +167,23 @@ impl Library {
 
     pub fn save_analysis(&self, id: i64, seconds: f64, analysis: &Analysis) -> Result<()> {
         self.db().execute(
-            "UPDATE tracks SET seconds = ?, bpm = ?, first_beat = ?, key = ?, wave = ? WHERE id = ?",
+            "UPDATE tracks SET seconds = ?, bpm = ?, first_beat = ?, key = ?, wave = ?, loudness = ? WHERE id = ?",
             params![
                 seconds,
                 analysis.grid.map(|g| g.bpm),
                 analysis.grid.map(|g| g.first),
                 analysis.key.map(|k| k.0),
                 analysis.wave.as_flattened(),
+                analysis.loudness,
                 id
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn set_loudness(&self, id: i64, loudness: f32) -> Result<()> {
+        let sql = "UPDATE tracks SET loudness = ? WHERE id = ?";
+        self.db().execute(sql, params![loudness, id])?;
         Ok(())
     }
 
@@ -425,12 +437,13 @@ mod tests {
             }),
             key: Key::new(21),
             wave: vec![[1, 2, 3], [4, 5, 6]],
+            loudness: Some(-9.5),
         };
         l.save_analysis(id, 180.0, &analysis).unwrap();
         let row = l.track(id).unwrap();
         assert_eq!(
-            (row.grid, row.key, row.seconds),
-            (analysis.grid, analysis.key, Some(180.0))
+            (row.grid, row.key, row.seconds, row.loudness),
+            (analysis.grid, analysis.key, Some(180.0), analysis.loudness)
         );
         assert_eq!(l.wave(id).unwrap(), analysis.wave);
         assert!(l.next_unanalyzed(0).unwrap().is_none());

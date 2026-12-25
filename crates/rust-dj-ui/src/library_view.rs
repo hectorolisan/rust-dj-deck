@@ -516,6 +516,7 @@ mod tests {
             seconds: Some(200.0),
             grid: bpm.map(|bpm| Grid { bpm, first: 0.0 }),
             key: key.and_then(Key::new),
+            ..Default::default()
         }
     }
 

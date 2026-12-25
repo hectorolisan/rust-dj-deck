@@ -163,9 +163,22 @@ impl App {
             if let Some(motor) = deck_view::parse_motor(&library.setting(&format!("motor.{deck}"))) {
                 remote.deck(deck, DeckCommand::Motor(motor));
             }
+            for command in deck_view::parse_fx(&library.setting(&format!("fx.{deck}"))).unwrap_or_default() {
+                remote.deck(deck, command);
+            }
         }
         if let Some(fade) = settings::parse_crossfade(&library.setting("crossfader")) {
             remote.send(Command::Crossfade(fade));
+        }
+        remote.send(Command::AutoGain(library.setting("auto_gain") != "false"));
+        if let Ok(mix) = library.setting("cue_mix").parse() {
+            remote.send(Command::CueMix(mix));
+        }
+        remote.send(Command::SplitCue(library.setting("split_cue") == "true"));
+        for i in 0..SAMPLES {
+            if let Some(mode) = mixer_view::parse_sample(&library.setting(&format!("sample_mode.{i}"))) {
+                remote.send(Command::SampleMode(i, mode));
+            }
         }
         if let Ok(mode) = library.setting("sync").parse::<u32>() {
             remote.send(Command::SyncMode(mode.into()));
@@ -241,11 +254,19 @@ impl App {
             ("wave_view".into(), (self.view as usize).to_string()),
             ("wave_reach".into(), self.reach.to_string()),
             ("sync".into(), (state.sync() as u32).to_string()),
+            ("auto_gain".into(), state.auto_gain.get().to_string()),
+            ("cue_mix".into(), state.cue_mix.get().to_string()),
+            ("split_cue".into(), state.split_cue.get().to_string()),
         ];
         for (d, deck) in state.decks.iter().enumerate() {
             all.push((format!("key_lock.{d}"), deck.key_lock.get().to_string()));
             all.push((format!("quantize.{d}"), deck.quantize.get().to_string()));
             all.push((format!("motor.{d}"), deck_view::motor_text(&deck.motor())));
+            all.push((format!("fx.{d}"), deck_view::fx_text(deck)));
+        }
+        for i in 0..SAMPLES {
+            let mode = mixer_view::sample_text(&state.sample_mode(i));
+            all.push((format!("sample_mode.{i}"), mode));
         }
         all
     }
@@ -621,6 +642,11 @@ impl App {
                 self.remote.deck(d, DeckCommand::Quantize(0.0));
             }
         }
+        if !shown.slip {
+            for d in 0..DECKS {
+                self.remote.deck(d, DeckCommand::Slip(false));
+            }
+        }
         if !shown.views[self.view as usize] {
             let first = shown.views.iter().position(|on| *on).unwrap_or(0);
             self.view = View::ALL[first];
@@ -666,6 +692,18 @@ impl App {
                 self.panel.set_tempo_reverse(reverse);
                 let saved = self.library.set_setting("tempo_reverse", &reverse.to_string());
                 self.check(saved);
+            }
+            let old = self.remote.state.auto_gain.get();
+            let mut auto = old;
+            settings::checks(
+                ui,
+                [(
+                    t("Every track equally loud", "Todas las canciones igual de altas"),
+                    &mut auto,
+                )],
+            );
+            if auto != old {
+                self.remote.send(Command::AutoGain(auto));
             }
             let old = self.jobs.stems_on_load.load(Relaxed);
             let mut stems = old;
