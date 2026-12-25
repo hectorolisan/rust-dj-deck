@@ -2,7 +2,7 @@
 
 mod inpulse200;
 
-use crate::engine::Remote;
+use crate::engine::{DECKS, Remote};
 use inpulse200::{Action, HELLO, Mapper, PORT};
 pub use inpulse200::{PAD_STEMS, next_target};
 use midir::{MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
@@ -30,8 +30,23 @@ pub enum Event {
     Separate(usize),
 }
 
-/// Choices of the interface that change what the board does or shows.
+/// What the pads of a deck do now, chosen on the board. In the order of their messages.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PadMode {
+    HotCue,
+    Stems,
+    Fx,
+    Sampler,
+}
+
+impl PadMode {
+    const ALL: [Self; 4] = [Self::HotCue, Self::Stems, Self::Fx, Self::Sampler];
+}
+
+/// What the interface and the board tell each other, apart from the engine.
 pub struct Panel {
+    /// Pad mode of each deck. The board only tells it when it changes, so it is not known at first.
+    pads: [AtomicU32; DECKS],
     /// Reach of the tempo fader, in percent.
     tempo_range: AtomicU32,
     /// Down is faster, like on a turntable.
@@ -44,6 +59,7 @@ pub const TEMPO_RANGES: [u32; 4] = [8, 16, 25, 50];
 impl Default for Panel {
     fn default() -> Self {
         Self {
+            pads: [const { AtomicU32::new(u32::MAX) }; DECKS],
             tempo_range: AtomicU32::new(TEMPO_RANGES[0]),
             tempo_reverse: AtomicBool::new(true),
             assist: AtomicBool::new(false),
@@ -52,6 +68,14 @@ impl Default for Panel {
 }
 
 impl Panel {
+    pub fn pads(&self, deck: usize) -> Option<PadMode> {
+        PadMode::ALL.get(self.pads[deck].load(Relaxed) as usize).copied()
+    }
+
+    fn set_pads(&self, deck: usize, mode: Option<PadMode>) {
+        self.pads[deck].store(mode.map_or(u32::MAX, |m| m as u32), Relaxed);
+    }
+
     /// As a fraction of the speed.
     pub fn tempo_range(&self) -> f64 {
         f64::from(self.tempo_range.load(Relaxed)) / 100.0
@@ -230,6 +254,9 @@ impl Controller {
                     }
                 }
                 if is_connected.swap(connection.is_some(), Relaxed) != connection.is_some() {
+                    if connection.is_none() {
+                        (0..DECKS).for_each(|d| panel.set_pads(d, None));
+                    }
                     (notify.wake)();
                 }
                 thread::sleep(LIGHTS_EVERY);

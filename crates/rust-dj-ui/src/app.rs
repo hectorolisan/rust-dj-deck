@@ -478,7 +478,7 @@ impl App {
                 self.jobs.touch();
             }
         }
-        if let Some(action) = mixer_view::sampler(ui, p, &remote, &self.samples, side + FRAME) {
+        if let Some(action) = mixer_view::sampler(ui, p, &remote, &self.panel, &self.samples, side + FRAME) {
             self.sample(action);
         }
     }

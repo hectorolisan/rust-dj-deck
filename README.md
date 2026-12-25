@@ -74,6 +74,9 @@ It needs no setup. Every control works, and the lights follow the software.
 | FX pads | Echo, reverb, crush; the fourth picks the stem | Only while held |
 | SAMPLER pads | Play | Stop |
 
+The app frames the row that the pads play: hot cues, stems, effects or sampler. It knows it from the first time you
+press a pad or change their mode.
+
 The beatmatch guide lights point at the way to move the tempo fader and the wheel.
 
 ## Keyboard

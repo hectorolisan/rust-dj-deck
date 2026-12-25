@@ -104,6 +104,13 @@ pub fn at<R>(ui: &mut egui::Ui, rect: Rect, layout: egui::Layout, add: impl FnOn
     add(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)))
 }
 
+/// Frame around the row that the pads of the board play now.
+pub fn frame_pads(ui: &egui::Ui, row: Rect, color: Color32) {
+    let line = Stroke::new(1.5, color);
+    ui.painter()
+        .rect_stroke(row.expand(3.0), 8, line, egui::StrokeKind::Middle);
+}
+
 /// Black or white, whatever reads better on `color`.
 pub fn contrast(color: Color32) -> Color32 {
     let luma = 0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());

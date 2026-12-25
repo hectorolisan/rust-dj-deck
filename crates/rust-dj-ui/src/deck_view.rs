@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Column, Key, tap_bpm};
-use rust_dj_core::controller::{PAD_STEMS, Panel, next_target};
+use rust_dj_core::controller::{PAD_STEMS, PadMode, Panel, next_target};
 use rust_dj_core::deck::{Curve, Grid, HOT_CUES, Motor, STEMS};
 use rust_dj_core::engine::{DeckCommand as C, DeckState, Remote};
 use rust_dj_core::jobs::Jobs;
@@ -246,9 +246,16 @@ impl DeckView {
                 ui.set_width(ui.available_width() - TEMPO - GAP);
                 transport(ui, p, state, color, &send);
                 loops(ui, p, state, &send);
-                hot_cues(ui, p, state, &send);
-                stems(ui, p, state, jobs, &send);
-                effects(ui, p, state, &send);
+                let rows = [
+                    (PadMode::HotCue, hot_cues(ui, p, state, &send)),
+                    (PadMode::Stems, stems(ui, p, state, jobs, &send)),
+                    (PadMode::Fx, effects(ui, p, state, &send)),
+                ];
+                for (mode, row) in rows {
+                    if panel.pads(deck) == Some(mode) {
+                        widgets::frame_pads(ui, row, color);
+                    }
+                }
             });
             tempo(ui, p, state, panel, &send);
         });
@@ -377,7 +384,7 @@ fn loops(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
     });
 }
 
-fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
+fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) -> Rect {
     ui.horizontal(|ui| {
         let size = cell(ui, HOT_CUES, ROW);
         for (i, color) in CUE_COLORS.iter().enumerate() {
@@ -395,11 +402,13 @@ fn hot_cues(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)
                 send(C::ClearCue(i));
             }
         }
-    });
+    })
+    .response
+    .rect
 }
 
 /// Without stems any of the pads makes them, and the row fills up as they come.
-fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &impl Fn(C)) {
+fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &impl Fn(C)) -> Rect {
     let ready = state.has_stems.get();
     let track = state.track();
     let progress = track.filter(|_| !ready).and_then(|id| jobs.separating(id));
@@ -445,10 +454,12 @@ fn stems(ui: &mut egui::Ui, p: &Palette, state: &DeckState, jobs: &Jobs, send: &
                 _ => {}
             }
         }
-    });
+    })
+    .response
+    .rect
 }
 
-fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) {
+fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C)) -> Rect {
     ui.horizontal(|ui| {
         let size = cell(ui, FX_NAMES.len() + 1, ROW);
         for (i, name) in FX_NAMES.iter().enumerate() {
@@ -466,7 +477,9 @@ fn effects(ui: &mut egui::Ui, p: &Palette, state: &DeckState, send: &impl Fn(C))
         {
             send(C::FxTarget(next_target(target)));
         }
-    });
+    })
+    .response
+    .rect
 }
 
 fn tempo(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, send: &impl Fn(C)) {

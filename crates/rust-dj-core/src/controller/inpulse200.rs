@@ -3,7 +3,7 @@
 //! The low nibble of the status byte tells the part of the board: 0 the shared controls, 1 and 2 the decks, 3 to 5 the
 //! same with SHIFT held, 6 and 7 the pads. Knobs and faders send 14 bits: the low half comes 0x20 controls above.
 
-use super::{Event, Panel};
+use super::{Event, PadMode, Panel};
 use crate::deck::STEMS;
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, DeckState, State};
@@ -104,6 +104,9 @@ impl Mapper {
         };
         let part = usize::from(status & 0x0F);
         let down = status & 0xF0 == 0x90 && value > 0;
+        if let Some((d, mode)) = pad_mode(part, number).filter(|_| down) {
+            panel.set_pads(d, Some(mode));
+        }
         match status & 0xF0 {
             0x80 | 0x90 => match part {
                 0 | 3 => self.shared_button(part == 3, number, down, act),
@@ -299,6 +302,18 @@ impl Mapper {
     }
 }
 
+/// Mode that a button chooses. The pads tell it too, in case it changed while nobody listened.
+fn pad_mode(part: usize, number: u8) -> Option<(usize, PadMode)> {
+    match (part, number) {
+        (1 | 2, 0x0F) => Some((part - 1, PadMode::HotCue)),
+        (1 | 2, 0x10) => Some((part - 1, PadMode::Stems)),
+        (4 | 5, 0x0F) => Some((part - 4, PadMode::Fx)),
+        (4 | 5, 0x10) => Some((part - 4, PadMode::Sampler)),
+        (6 | 7, _) => Some((part - 6, *PadMode::ALL.get(usize::from(number >> 4))?)),
+        _ => None,
+    }
+}
+
 fn pad(d: usize, number: u8, down: bool, state: &State, mut act: impl FnMut(Action)) {
     let deck = &state.decks[d];
     let (mode, shift, pad) = (number >> 4, number & 8 != 0, usize::from(number & 7));
@@ -481,6 +496,25 @@ mod tests {
         assert_eq!(b.deck(0).tempo.get(), 1.0);
         b.knob(0xB1, 0x08, 7_000);
         assert!(b.deck(0).tempo.get() < 1.0);
+    }
+
+    #[test]
+    fn pad_mode_is_known() {
+        let mut b = Board::new();
+        assert_eq!(b.panel.pads(0), None);
+        for (status, number, deck, mode) in [
+            (0x91, 0x10, 0, PadMode::Stems),
+            (0x92, 0x0F, 1, PadMode::HotCue),
+            (0x94, 0x0F, 0, PadMode::Fx),
+            (0x95, 0x10, 1, PadMode::Sampler),
+            (0x96, 0x12, 0, PadMode::Stems),
+            (0x97, 0x29, 1, PadMode::Fx),
+        ] {
+            b.press(status, number);
+            assert_eq!(b.panel.pads(deck), Some(mode));
+        }
+        b.press(0x91, 0x07);
+        assert_eq!(b.panel.pads(0), Some(PadMode::Stems));
     }
 
     #[test]

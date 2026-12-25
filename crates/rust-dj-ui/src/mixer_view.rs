@@ -5,7 +5,8 @@ use crate::i18n::t;
 use crate::theme::Palette;
 use crate::widgets::{self, Pad};
 use eframe::egui::{self, Align, Align2, FontId, Layout, Rect, Sense, Vec2, pos2, vec2};
-use rust_dj_core::engine::{Command, DeckCommand as C, Remote, SAMPLES};
+use rust_dj_core::controller::{PadMode, Panel};
+use rust_dj_core::engine::{Command, DECKS, DeckCommand as C, Remote, SAMPLES};
 
 pub const WIDTH: f32 = 250.0;
 /// From one row of knobs to the next, and from the last one to the crossfader.
@@ -133,6 +134,7 @@ pub fn sampler(
     ui: &mut egui::Ui,
     p: &Palette,
     remote: &Remote,
+    panel: &Panel,
     names: &[String; SAMPLES],
     side: f32,
 ) -> Option<SampleAction> {
@@ -142,6 +144,7 @@ pub fn sampler(
         let gap = ui.spacing().item_spacing.x;
         let size = vec2((side - gap * (PADS - 1) as f32) / PADS as f32, 24.0);
         let middle = ui.available_width() - 2.0 * side - gap;
+        let mut rows = [Rect::NOTHING; DECKS];
         for (i, name) in names.iter().enumerate() {
             if i == PADS {
                 ui.add_space(middle);
@@ -154,6 +157,7 @@ pub fn sampler(
                 name.chars().take(12).collect()
             };
             let pad = Pad::new(&text, p.tint("teal"), playing).show(ui, size);
+            rows[i / PADS] |= pad.rect;
             if pad.clicked() {
                 if name.is_empty() {
                     action = Some(SampleAction::Pick(i));
@@ -176,6 +180,11 @@ pub fn sampler(
                     action = Some(SampleAction::Clear(i));
                 }
             });
+        }
+        for (d, row) in rows.into_iter().enumerate() {
+            if panel.pads(d) == Some(PadMode::Sampler) {
+                widgets::frame_pads(ui, row, deck_color(p, d));
+            }
         }
     });
     action
