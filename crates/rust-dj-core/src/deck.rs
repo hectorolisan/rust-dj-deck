@@ -25,6 +25,20 @@ impl Audio {
 /// Semitones that the key can be moved.
 pub const MAX_SHIFT: i32 = 12;
 
+/// Jumps that a flip can hold.
+pub const FLIP: usize = 256;
+/// Jump of a flip: when the track gets to the first second it goes on from the other one.
+pub type Leap = (f64, f64);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum FlipMode {
+    #[default]
+    Off,
+    Recording,
+    /// Makes the jumps again.
+    Playing,
+}
+
 /// Start and end of a loop.
 pub type Bounds = (f64, f64);
 
@@ -82,6 +96,9 @@ pub struct Track {
     pub grid: Option<Grid>,
     pub cues: [Option<f64>; HOT_CUES],
     pub loops: [Option<Bounds>; LOOPS],
+    pub flip: Vec<Leap>,
+    /// The flip starts with the track.
+    pub flip_auto: bool,
 }
 
 /// Drums, bass, other and vocals, the order of the Demucs model. 16 bits: four float copies would not fit in memory.
@@ -238,6 +255,13 @@ pub struct Deck {
     /// What `shift` does to the speed.
     transpose: f64,
     grain: Option<Grain>,
+    /// Has room for all of them from the start: it must not grow in the callback.
+    flip: Vec<Leap>,
+    flip_mode: FlipMode,
+    pub flip_auto: bool,
+    flip_next: usize,
+    /// Goes up when the flip changes.
+    pub flip_revision: u32,
     /// Position before the last jump and seconds of crossfade left.
     fade: (f64, f64),
     pub muted: [bool; STEMS],
@@ -273,6 +297,11 @@ impl Deck {
             shift: 0,
             transpose: 1.0,
             grain: None,
+            flip: Vec::with_capacity(FLIP),
+            flip_mode: FlipMode::Off,
+            flip_auto: false,
+            flip_next: 0,
+            flip_revision: 0,
             fade: (0.0, 0.0),
             muted: [false; STEMS],
             stem_level: [Smooth::new(1.0, 5.0, out_rate); STEMS],
@@ -285,6 +314,19 @@ impl Deck {
         self.cues = track.as_ref().map_or([None; HOT_CUES], |t| t.cues);
         self.loops = track.as_ref().map_or([None; LOOPS], |t| t.loops);
         self.slice = None;
+        self.flip.clear();
+        self.flip_revision += 1;
+        self.flip_next = 0;
+        self.flip_auto = false;
+        if let Some(track) = &track {
+            self.flip.extend(track.flip.iter().take(FLIP));
+            self.flip_auto = track.flip_auto;
+        }
+        self.flip_mode = if self.flip_auto {
+            FlipMode::Playing
+        } else {
+            FlipMode::Off
+        };
         self.cue = self.grid.map_or(0.0, |g| g.first.max(0.0));
         self.pos = self.cue;
         self.playing = false;
@@ -309,9 +351,70 @@ impl Deck {
 
     pub fn jump(&mut self, to: f64) {
         self.fade = (self.grain.take().map_or(self.pos, |g| g.at), JUMP);
-        self.pos = to.clamp(0.0, self.seconds());
+        let to = to.clamp(0.0, self.seconds());
+        let played = self.playing && self.preview.is_none() && self.hand.is_none();
+        if self.flip_mode == FlipMode::Recording && played {
+            if self.flip.len() == FLIP {
+                self.flip_mode = FlipMode::Off;
+            } else {
+                self.flip.push((self.pos, to));
+                self.flip_revision += 1;
+            }
+        }
+        self.pos = to;
         if let Some(hand) = &mut self.hand {
             *hand = self.pos;
+        }
+    }
+
+    pub fn flip(&self) -> &[Leap] {
+        &self.flip
+    }
+
+    pub fn flip_mode(&self) -> FlipMode {
+        self.flip_mode
+    }
+
+    /// Records the jumps from now on, over the ones that there were, or stops.
+    pub fn record_flip(&mut self) {
+        if self.flip_mode == FlipMode::Recording {
+            self.flip_mode = FlipMode::Off;
+        } else if self.track.is_some() {
+            self.clear_flip();
+            self.flip_mode = FlipMode::Recording;
+        }
+    }
+
+    pub fn play_flip(&mut self) {
+        self.flip_mode = if self.flip_mode == FlipMode::Playing || self.flip.is_empty() {
+            FlipMode::Off
+        } else {
+            FlipMode::Playing
+        };
+        self.flip_from_here();
+    }
+
+    pub fn clear_flip(&mut self) {
+        self.flip.clear();
+        self.flip_revision += 1;
+        self.flip_mode = FlipMode::Off;
+    }
+
+    /// A jump by hand goes on with the first leap that is still ahead.
+    fn flip_from_here(&mut self) {
+        let ahead = self.flip.iter().position(|leap| leap.0 >= self.pos);
+        self.flip_next = ahead.unwrap_or(self.flip.len());
+    }
+
+    /// Makes the next leap when its time comes.
+    fn leap(&mut self, before: f64) {
+        if self.flip_mode == FlipMode::Playing
+            && self.hand.is_none()
+            && let Some((at, to)) = self.flip.get(self.flip_next).copied()
+            && (before..self.pos).contains(&at)
+        {
+            self.jump(to + self.pos - at);
+            self.flip_next += 1;
         }
     }
 
@@ -354,6 +457,7 @@ impl Deck {
     pub fn seek(&mut self, to: f64) {
         self.slice = None;
         self.jump(to);
+        self.flip_from_here();
         // Out of the loop on purpose: it must not pull the track back.
         if self.bounds.is_some_and(|(a, b)| !(a..b).contains(&self.pos)) {
             self.looping = false;
@@ -498,6 +602,7 @@ impl Deck {
             by += (-(self.pos + by) / grid.beat()).ceil() * grid.beat();
         }
         self.jump(self.pos + by);
+        self.flip_from_here();
     }
 
     /// Repeats a beat of the bar that plays, or the first `beats` of it, while the pad is held.
@@ -666,6 +771,7 @@ impl Deck {
                 self.playing = false;
             }
         }
+        self.leap(before);
         if let Some(slice) = &mut self.slice {
             slice.slip += self.speed * dt;
             let Slice { start, end, .. } = *slice;
@@ -752,6 +858,8 @@ mod tests {
             grid: Some(Grid { bpm: 120.0, first: 0.0 }),
             cues: [None; HOT_CUES],
             loops: [None; LOOPS],
+            flip: vec![],
+            flip_auto: false,
         })));
         deck
     }
@@ -776,6 +884,8 @@ mod tests {
             grid: None,
             cues: [None; HOT_CUES],
             loops: [None; LOOPS],
+            flip: vec![],
+            flip_auto: false,
         };
         d.load(Some(Arc::new(track)));
         d.play_pause();
@@ -789,6 +899,61 @@ mod tests {
             last = x;
         }
         (f64::from(crossings) / 4.0, step)
+    }
+
+    #[test]
+    fn flip_makes_the_same_jumps() {
+        let mut d = deck(20);
+        d.play_pause();
+        d.record_flip();
+        let mut path = vec![];
+        // Measured between two jumps, not at the instant of one.
+        let mut step = |d: &mut Deck| {
+            run(d, 0.2);
+            path.push(d.pos);
+            run(d, 0.3);
+        };
+        step(&mut d);
+        d.seek(8.0);
+        step(&mut d);
+        d.beat_jump(-4.0);
+        step(&mut d);
+        d.slice(0, 0.5, true);
+        step(&mut d);
+        d.slice(0, 0.5, false);
+        step(&mut d);
+        d.record_flip();
+        let leaps = d.flip().to_vec();
+        assert!(leaps.len() > 4 && d.flip_mode() == FlipMode::Off);
+        // From the start it goes through the same places.
+        d.seek(0.0);
+        d.play_flip();
+        for place in &path {
+            run(&mut d, 0.2);
+            assert!((d.pos - place).abs() < 0.03, "{} instead of {place}", d.pos);
+            run(&mut d, 0.3);
+        }
+        assert_eq!(d.flip(), leaps);
+        // Back to the start by hand, it starts again. Off, the track plays as it is.
+        d.seek(0.0);
+        run(&mut d, 0.8);
+        assert!((d.pos - 8.3).abs() < 0.03, "{}", d.pos);
+        d.play_flip();
+        d.seek(0.0);
+        run(&mut d, 1.0);
+        assert!(d.pos < 1.1);
+    }
+
+    #[test]
+    fn flip_never_grows_past_its_room() {
+        let mut d = deck(20);
+        d.play_pause();
+        d.record_flip();
+        for i in 0..FLIP + 10 {
+            d.seek((i % 9) as f64);
+        }
+        assert_eq!((d.flip().len(), d.flip_mode()), (FLIP, FlipMode::Off));
+        assert_eq!(d.flip.capacity(), FLIP);
     }
 
     #[test]

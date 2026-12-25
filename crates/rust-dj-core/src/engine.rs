@@ -1,7 +1,9 @@
 //! The mixer that runs in the audio callback, and the `Remote` that everything else uses to drive it.
 //! The callback never locks, allocates or frees: commands come in and old sounds go out through lock-free queues.
 
-use crate::deck::{Audio, Bounds, Curve, Deck, Grid, HOT_CUES, LOOPS, MAX_MOTOR, Motor, STEMS, Stems, Track};
+use crate::deck::{
+    Audio, Bounds, Curve, Deck, FLIP, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_MOTOR, Motor, STEMS, Stems, Track,
+};
 use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -35,6 +37,11 @@ pub enum DeckCommand {
     ClearLoop(usize),
     /// Beats that cues, loops and jumps are rounded to, 0 for off.
     Quantize(f64),
+    /// Starts or stops.
+    FlipRecord,
+    FlipPlay,
+    FlipAuto(bool),
+    FlipClear,
     KeyLock(bool),
     /// Semitones.
     KeyShift(i32),
@@ -126,6 +133,22 @@ impl Flag {
     }
 }
 
+struct Leaps {
+    all: [(F64, F64); FLIP],
+    count: AtomicU32,
+    revision: AtomicU32,
+}
+
+impl Default for Leaps {
+    fn default() -> Self {
+        Self {
+            all: std::array::from_fn(|_| Default::default()),
+            count: Default::default(),
+            revision: Default::default(),
+        }
+    }
+}
+
 /// Optional times are NaN when missing.
 #[derive(Default)]
 pub struct DeckState {
@@ -147,6 +170,9 @@ pub struct DeckState {
     /// Beats, 0 when it is off.
     pub quantize: F64,
     slice: AtomicU32,
+    flip: Leaps,
+    flip_mode: AtomicU32,
+    pub flip_auto: Flag,
     pub key_lock: Flag,
     key_shift: AtomicI32,
     pub looping: Flag,
@@ -197,6 +223,23 @@ impl DeckState {
     pub fn saved_loop(&self, slot: usize) -> Option<Bounds> {
         let (start, end) = &self.loops[slot];
         some(start.get()).map(|start| (start, end.get()))
+    }
+
+    pub fn flip_mode(&self) -> FlipMode {
+        match self.flip_mode.load(Relaxed) {
+            1 => FlipMode::Recording,
+            2 => FlipMode::Playing,
+            _ => FlipMode::Off,
+        }
+    }
+
+    pub fn flip_len(&self) -> usize {
+        self.flip.count.load(Relaxed) as usize
+    }
+
+    pub fn flip(&self) -> Vec<Leap> {
+        let all = self.flip.all.iter().take(self.flip_len());
+        all.map(|(at, to)| (at.get(), to.get())).collect()
     }
 
     /// Semitones that the key was moved.
@@ -615,6 +658,10 @@ impl Engine {
             C::Slice(slot, beats, down) => ch.deck.slice(slot, beats, down),
             C::SavedLoop(slot) => ch.deck.saved_loop(slot),
             C::ClearLoop(slot) => ch.deck.loops[slot] = None,
+            C::FlipRecord => ch.deck.record_flip(),
+            C::FlipPlay => ch.deck.play_flip(),
+            C::FlipAuto(on) => ch.deck.flip_auto = on,
+            C::FlipClear => ch.deck.clear_flip(),
             C::KeyLock(on) => ch.deck.key_lock = on,
             C::KeyShift(semitones) => ch.deck.set_shift(semitones),
             C::Quantize(beats) => ch.deck.quantize = beats.clamp(0.0, 4.0),
@@ -799,6 +846,16 @@ impl Engine {
                 start.set(a);
             }
             s.quantize.set(deck.quantize);
+            // They are many and hardly ever change.
+            if s.flip.revision.swap(deck.flip_revision, Relaxed) != deck.flip_revision {
+                for ((at, to), leap) in s.flip.all.iter().zip(deck.flip()) {
+                    at.set(leap.0);
+                    to.set(leap.1);
+                }
+                s.flip.count.store(deck.flip().len() as u32, Relaxed);
+            }
+            s.flip_mode.store(deck.flip_mode() as u32, Relaxed);
+            s.flip_auto.set(deck.flip_auto);
             s.key_lock.set(deck.key_lock);
             s.key_shift.store(deck.shift(), Relaxed);
             s.slice.store(deck.slicing().map_or(0, |i| i as u32 + 1), Relaxed);
@@ -858,6 +915,8 @@ mod tests {
             grid: Some(Grid { bpm, first: 0.1 }),
             cues: [None; HOT_CUES],
             loops: [None; LOOPS],
+            flip: vec![],
+            flip_auto: false,
         }))
     }
 

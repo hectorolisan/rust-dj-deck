@@ -2,7 +2,7 @@
 
 use crate::Result;
 use crate::analysis::{Analysis, Column, Key};
-use crate::deck::{Bounds, Grid, HOT_CUES, LOOPS};
+use crate::deck::{Bounds, Grid, HOT_CUES, LOOPS, Leap};
 use crate::decode::{EXTENSIONS, Tags};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -38,13 +38,21 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 /// Changes since the first version, in order: each one takes the library a version further.
-const CHANGES: [&str; 1] = ["CREATE TABLE loops (
+const CHANGES: [&str; 2] = [
+    "CREATE TABLE loops (
     track INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
     slot INTEGER NOT NULL,
     start REAL NOT NULL,
     end REAL NOT NULL,
     PRIMARY KEY (track, slot)
-);"];
+);",
+    "CREATE TABLE flips (
+    track INTEGER PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    -- Pairs of seconds, from and to.
+    leaps TEXT NOT NULL,
+    auto INTEGER NOT NULL
+);",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
@@ -238,6 +246,35 @@ impl Library {
         Ok(())
     }
 
+    /// Jumps of a track, and whether they start with it.
+    pub fn flip(&self, id: i64) -> Result<(Vec<Leap>, bool)> {
+        let sql = "SELECT leaps, auto FROM flips WHERE track = ?";
+        let found: Option<(String, bool)> = self
+            .db()
+            .query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((text, auto)) = found else {
+            return Ok((vec![], false));
+        };
+        let leap = |pair: &str| {
+            let (at, to) = pair.split_once(' ')?;
+            Some((at.parse().ok()?, to.parse().ok()?))
+        };
+        Ok((text.split(';').filter_map(leap).collect(), auto))
+    }
+
+    pub fn set_flip(&self, id: i64, leaps: &[Leap], auto: bool) -> Result<()> {
+        let db = self.db();
+        if leaps.is_empty() {
+            db.execute("DELETE FROM flips WHERE track = ?", [id])?;
+        } else {
+            let pairs: Vec<_> = leaps.iter().map(|(at, to)| format!("{at} {to}")).collect();
+            let sql = "INSERT OR REPLACE INTO flips VALUES (?, ?, ?)";
+            db.execute(sql, params![id, pairs.join(";"), auto])?;
+        }
+        Ok(())
+    }
+
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         let db = self.db();
         let mut query = db.prepare("SELECT id, name FROM playlists ORDER BY name COLLATE NOCASE")?;
@@ -363,6 +400,11 @@ mod tests {
         assert_eq!(l.loops(id).unwrap(), [None, Some((1.0, 3.0)), None, None]);
         let version: u32 = l.db().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version as usize, CHANGES.len() + 1);
+        let leaps = vec![(1.5, 0.1 + 0.2), (7.0, 3.25)];
+        l.set_flip(id, &leaps, true).unwrap();
+        assert_eq!(l.flip(id).unwrap(), (leaps, true));
+        l.set_flip(id, &[], true).unwrap();
+        assert_eq!(l.flip(id).unwrap(), (vec![], false));
         // One from the future is left alone.
         l.db().execute_batch("PRAGMA user_version = 99").unwrap();
         assert!(Library::new(l.0.into_inner().unwrap()).is_err());

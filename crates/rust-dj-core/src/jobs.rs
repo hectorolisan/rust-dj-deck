@@ -151,12 +151,15 @@ impl Jobs {
     fn load_now(&self, deck: usize, id: i64, ticket: u64) -> crate::Result<()> {
         let row = self.library.track(id)?;
         let audio = decode::decode(&row.path).map_err(|e| format!("{}: {e}", row.path.display()))?;
+        let (flip, flip_auto) = self.library.flip(id)?;
         let track = Arc::new(Track {
             id,
             audio,
             grid: row.grid,
             cues: self.library.cues(id)?,
             loops: self.library.loops(id)?,
+            flip,
+            flip_auto,
         });
         if self.loads[deck].load(SeqCst) != ticket {
             return Ok(());

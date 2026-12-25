@@ -4,7 +4,7 @@
 //! same with SHIFT held, 6 and 7 the pads. Knobs and faders send 14 bits: the low half comes 0x20 controls above.
 
 use super::{Bank, Event, FAR, JUMPS, PadMode, Panel};
-use crate::deck::STEMS;
+use crate::deck::{FlipMode, STEMS};
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, DeckState, State};
 use std::time::{Duration, Instant};
@@ -289,6 +289,12 @@ impl Mapper {
                         Bank::Jump => deck.grid().is_some(),
                         Bank::Slicer => deck.slice() == Some(pad),
                         Bank::Loops => deck.saved_loop(pad).is_some(),
+                        Bank::Flip => match pad {
+                            0 => deck.flip_mode() == FlipMode::Recording,
+                            1 => deck.flip_mode() == FlipMode::Playing,
+                            2 => deck.flip_auto.get(),
+                            _ => deck.flip_len() > 0,
+                        },
                     },
                     deck.has_stems.get() && !deck.muted[stem].get(),
                     if pad < FX {
@@ -336,6 +342,12 @@ fn pad(d: usize, number: u8, down: bool, state: &State, panel: &Panel, mut act: 
             Bank::Slicer => send(C::Slice(pad, if shift { 0.5 } else { 1.0 }, down)),
             _ if !down => {}
             Bank::Jump => send(C::BeatJump(JUMPS[pad] * if shift { FAR } else { 1.0 })),
+            Bank::Flip => send(match pad {
+                0 => C::FlipRecord,
+                1 => C::FlipPlay,
+                2 => C::FlipAuto(!deck.flip_auto.get()),
+                _ => C::FlipClear,
+            }),
             _ if shift => send(C::ClearLoop(pad)),
             _ => send(C::SavedLoop(pad)),
         },
@@ -418,6 +430,8 @@ mod tests {
                     grid: Some(Grid { bpm: 120.0, first: 0.0 }),
                     cues: [None; HOT_CUES],
                     loops: Default::default(),
+                    flip: vec![],
+                    flip_auto: false,
                 };
                 remote.deck(d, C::Load(Some(Arc::new(track))));
             }
@@ -545,6 +559,16 @@ mod tests {
         b.press(0x91, 0x10);
         b.press(0x91, 0x0F);
         assert_eq!(b.panel.bank(0), Bank::Loops);
+        b.press(0x91, 0x0F);
+        b.press(0x96, 0x00);
+        assert!(b.lit(0x96, 0x00) && !b.lit(0x96, 0x03));
+        b.press(0x91, 0x03);
+        b.press(0x94, 0x06);
+        assert!(b.lit(0x96, 0x03));
+        b.press(0x96, 0x01);
+        assert!(b.lit(0x96, 0x01) && !b.lit(0x96, 0x00));
+        b.press(0x96, 0x03);
+        assert!(!b.lit(0x96, 0x01) && !b.lit(0x96, 0x03));
         b.press(0x91, 0x0F);
         assert_eq!(b.panel.bank(0), Bank::Cues);
     }

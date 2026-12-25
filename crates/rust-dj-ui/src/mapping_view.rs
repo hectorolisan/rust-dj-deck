@@ -35,6 +35,8 @@ fn name(target: Target) -> String {
         T::Brake => t("Brake", "Freno"),
         T::Quantize => "Quantize",
         T::KeyLock => "Key lock",
+        T::FlipRecord => "Flip rec",
+        T::FlipPlay => "Flip play",
         T::Loop => "Loop",
         T::LoopHalf => "Loop 1/2",
         T::LoopDouble => "Loop X2",
