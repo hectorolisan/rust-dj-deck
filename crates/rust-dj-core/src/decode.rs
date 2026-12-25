@@ -1,7 +1,7 @@
 //! Reads whole files into memory, so nothing touches the disk while a track plays.
 
 use crate::deck::Audio;
-use crate::{Result, video};
+use crate::{Result, guard, video};
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::errors::Error;
@@ -35,6 +35,10 @@ fn open(path: &Path) -> Result<Box<dyn FormatReader>> {
 }
 
 pub fn decode(path: &Path) -> Result<Audio> {
+    guard(|| decode_file(path))
+}
+
+fn decode_file(path: &Path) -> Result<Audio> {
     if video::is_video(path) {
         return video::sound(path, MAX_SECONDS);
     }
@@ -107,6 +111,10 @@ fn collect(revision: &MetadataRevision, tags: &mut Tags) {
 
 /// Title and artist. The file name stands in for a missing title.
 pub fn tags(path: &Path) -> Result<Tags> {
+    guard(|| read_tags(path))
+}
+
+fn read_tags(path: &Path) -> Result<Tags> {
     let mut tags = Tags::default();
     if !video::is_video(path)
         && let Some(revision) = open(path)?.metadata().skip_to_latest()

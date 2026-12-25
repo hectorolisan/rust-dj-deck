@@ -1,17 +1,23 @@
 //! Slow work away from the interface: scanning folders, decoding and analysis.
 
-use crate::analysis;
-use crate::deck::Track;
-use crate::decode;
+use crate::analysis::{self, Analysis};
+use crate::deck::{Audio, Track};
 use crate::engine::{DECKS, DeckCommand, Remote};
 use crate::library::{self, Library};
 use crate::stems::{Cache, Progress, Separator};
+use crate::{decode, guard};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
+
+/// The interface reads the whole library again after each change: with many in a row it waits this long.
+const TELL_EVERY: Duration = Duration::from_secs(1);
+/// Each one keeps a whole track in memory.
+const MAX_ANALYSTS: usize = 4;
 
 pub struct Jobs {
     pub library: Arc<Library>,
@@ -27,6 +33,7 @@ pub struct Jobs {
     busy: AtomicBool,
     wake: Mutex<Sender<()>>,
     errors: Mutex<Vec<String>>,
+    told: Mutex<Instant>,
     cache: Cache,
     to_separate: Mutex<Sender<i64>>,
     /// Tracks whose stems are on the way.
@@ -48,6 +55,7 @@ impl Jobs {
             busy: AtomicBool::new(false),
             wake: Mutex::new(wake),
             errors: Default::default(),
+            told: Mutex::new(Instant::now()),
             cache: Cache(data.join("stems")),
             to_separate: Mutex::new(to_separate),
             separating: Default::default(),
@@ -76,6 +84,15 @@ impl Jobs {
         self.remote.wake();
     }
 
+    /// One of many changes in a row. The last one needs a `touch`.
+    fn touch_soon(&self) {
+        let mut told = self.told.lock().unwrap();
+        if told.elapsed() >= TELL_EVERY {
+            *told = Instant::now();
+            self.touch();
+        }
+    }
+
     /// Something is being analyzed.
     pub fn busy(&self) -> bool {
         self.busy.load(SeqCst)
@@ -91,27 +108,46 @@ impl Jobs {
         std::mem::take(&mut self.errors.lock().unwrap())
     }
 
+    /// Finds out everything about a track, and saves it.
+    fn analyze(&self, id: i64, audio: &Audio) -> crate::Result<Analysis> {
+        let analysis = guard(|| Ok(analysis::analyze(audio)))?;
+        self.library.save_analysis(id, audio.seconds(), &analysis)?;
+        Ok(analysis)
+    }
+
     fn analyze_pending(&self) {
-        while let Ok(Some(row)) = self.library.next_unanalyzed() {
+        // Half of the processor stays free for the sound.
+        let analysts = thread::available_parallelism().map_or(1, |n| n.get() / 2);
+        // Last track that somebody took.
+        let taken = Mutex::new(0);
+        let next = || {
+            let mut taken = taken.lock().unwrap();
+            let row = self.library.next_unanalyzed(*taken).ok()??;
+            *taken = row.id;
             self.busy.store(true, SeqCst);
-            let saved = match decode::decode(&row.path) {
-                Ok(audio) => {
-                    let analysis = analysis::analyze(&audio);
-                    self.library.save_analysis(row.id, audio.seconds(), &analysis)
-                }
-                Err(e) => {
-                    self.fail(format!("{}: {e}", row.path.display()));
-                    self.library.mark_unreadable(row.id)
-                }
-            };
-            self.touch();
-            // The database refuses writes: asking for the next one would loop on this one.
-            if let Err(e) = saved {
-                self.fail(e.to_string());
-                break;
+            Some(row)
+        };
+        thread::scope(|scope| {
+            for _ in 0..analysts.clamp(1, MAX_ANALYSTS) {
+                scope.spawn(|| {
+                    while let Some(row) = next() {
+                        let done = decode::decode(&row.path).and_then(|audio| self.analyze(row.id, &audio));
+                        if let Err(e) = done {
+                            self.fail(format!("{}: {e}", row.path.display()));
+                            // The database refuses writes: the next ones would be lost too.
+                            if let Err(e) = self.library.mark_unreadable(row.id) {
+                                self.fail(e.to_string());
+                                break;
+                            }
+                        }
+                        self.touch_soon();
+                    }
+                });
             }
+        });
+        if self.busy.swap(false, SeqCst) {
+            self.touch();
         }
-        self.busy.store(false, SeqCst);
     }
 
     /// Adds files and folders to the library.
@@ -130,11 +166,12 @@ impl Jobs {
                     }
                     let added = decode::tags(file).and_then(|tags| jobs.library.add(file, &tags));
                     match added {
-                        Ok(_) => jobs.touch(),
+                        Ok(_) => jobs.touch_soon(),
                         Err(e) => jobs.fail(format!("{}: {e}", file.display())),
                     }
                 }
             }
+            jobs.touch();
             let _ = jobs.wake.lock().unwrap().send(());
         });
     }
@@ -176,8 +213,7 @@ impl Jobs {
         }
         if row.seconds.is_none() {
             // It can play already; the grid comes when it is ready.
-            let analysis = analysis::analyze(&track.audio);
-            self.library.save_analysis(id, track.audio.seconds(), &analysis)?;
+            let analysis = self.analyze(id, &track.audio)?;
             self.touch();
             self.remote.deck(deck, DeckCommand::Grid(id, analysis.grid));
         }
@@ -190,9 +226,7 @@ impl Jobs {
         thread::spawn(move || {
             let found = jobs.library.track(id).and_then(|row| {
                 let audio = decode::decode(&row.path)?;
-                let analysis = analysis::analyze(&audio);
-                jobs.library.save_analysis(id, audio.seconds(), &analysis)?;
-                Ok(analysis.grid)
+                Ok(jobs.analyze(id, &audio)?.grid)
             });
             match found {
                 Ok(grid) => {
@@ -235,7 +269,7 @@ impl Jobs {
             while let Some(id) = next {
                 // Another track took its place while it waited.
                 let wanted = self.loaded.iter().any(|l| l.load(SeqCst) == id);
-                if wanted && let Err(e) = self.separate_now(&mut separator, models, id) {
+                if wanted && let Err(e) = guard(|| self.separate_now(&mut separator, models, id)) {
                     self.fail(format!("stems: {e}"));
                 }
                 self.separating.lock().unwrap().remove(&id);
@@ -264,5 +298,38 @@ impl Jobs {
             self.remote.deck(deck, DeckCommand::Stems(id, stems.clone()));
         }
         saved
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+
+    #[test]
+    fn every_file_is_analyzed_and_every_error_told() {
+        let folder = std::env::temp_dir().join(format!("rust-dj-jobs-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..6 {
+            decode::write_wav(&folder.join(format!("{i}.wav")), 8000, &[[1000 * i; 2]; 8000]).unwrap();
+        }
+        for name in ["bad.wav", "worse.mp3"] {
+            std::fs::write(folder.join(name), b"not a sound").unwrap();
+        }
+        let library = Arc::new(Library::open(&folder.join("library.db")).unwrap());
+        let (_engine, remote) = Engine::new(8000);
+        let jobs = Jobs::new(library.clone(), remote, &folder);
+        jobs.add(vec![folder.clone()]);
+        let start = Instant::now();
+        let done = |rows: &[library::Row]| rows.len() == 6 && rows.iter().all(|r| r.seconds.is_some());
+        while !done(&library.tracks().unwrap()) || jobs.busy() {
+            assert!(start.elapsed().as_secs() < 30);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(library.tracks().unwrap().iter().all(|r| r.seconds == Some(1.0)));
+        // They have no tags to read, so they never get in.
+        assert_eq!(jobs.errors().len(), 2);
+        drop((jobs, library));
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

@@ -11,7 +11,7 @@ and Spanish; code, docs and commits in English. MIT license: Mixxx is GPL, so ta
 ## Commands
 
 - `cargo run` — run in debug (`RUST_DJ_DATA=<dir>` keeps its library apart from the real one)
-- `cargo build --release` — optimized binary (LTO, stripped, `panic = "abort"`)
+- `cargo build --release` — optimized binary (LTO, stripped). It unwinds: `guard` turns the panic of a broken file into an error
 - `cargo fmt --check` / `cargo fmt` — formatting (`rustfmt.toml`)
 - `cargo clippy --workspace --all-targets -- -D warnings` — lint
 - `cargo test --workspace` — unit tests (logic only, no UI tests)
@@ -47,7 +47,7 @@ commands through `Remote` and read the same state, so neither talks to the other
   The HOT CUE pads do what `Panel::bank` says
   (cues, beat jump, slicer, saved loops or flip). Status low nibble: 0 shared, 1-2 decks, 3 shared with SHIFT, 4-5 decks with SHIFT, 6-7 pads. Knobs are 14 bits: controller n and n + 0x20.
 - `controller/mapping.rs`: what the user assigned by hand (`Panel::mapping`), on any device. It sees each message before the `Mapper` of the board.
-- `jobs.rs`: threads for scanning, decoding, analysis and stems. Everything slow goes here. `revision()` moves when the library changes and the UI reads it again.
+- `jobs.rs`: threads for scanning, decoding, analysis and stems. Everything slow goes here. Up to four threads analyze at once. `revision()` moves when the library changes and the UI reads it again.
 - `analysis.rs`: tempo from the onset envelope, phase from the kick band, key from a chromagram, and a 3-band waveform at `WAVE_RATE`.
 - `stems.rs`: HT-Demucs through `ort` (ONNX Runtime 1.31, downloaded at build time), processor only with half of the threads. The model is
   downloaded on first use from a pinned revision and checked by SHA-256. `separate` does the overlap-add and takes the model as a closure, so tests need no
@@ -59,7 +59,7 @@ commands through `Remote` and read the same state, so neither talks to the other
   survives a crash.
 - `sounds.rs`: the default sounds of the sampler, synthesized. A pad gets its own only while its `sample.N` setting was never saved: an empty one means that the user
   removed it.
-- UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
+- UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `save_mixer` saves the settings of the engine as they change, and `fail` keeps every error for the list of the header. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
   parts, `wave_gl.rs` has the shader of the waveforms (`wave.rs` draws them as shapes where it cannot run), `widgets.rs` has the painted controls, `i18n.rs` has `t(english, spanish)`: every visible text goes through it, except what is printed on the board. `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
 
 ## Conventions

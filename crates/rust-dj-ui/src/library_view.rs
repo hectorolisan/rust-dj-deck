@@ -8,6 +8,7 @@ use rust_dj_core::analysis::Key;
 use rust_dj_core::controller::Event;
 use rust_dj_core::deck::Grid;
 use rust_dj_core::library::{Library, Playlist, Row};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -39,6 +40,8 @@ pub enum Action {
 
 pub struct LibraryView {
     rows: Vec<Row>,
+    /// Title and artist of each row as they are searched and sorted: working them out is slow.
+    folded: Vec<[String; 2]>,
     playlists: Vec<Playlist>,
     /// Shown playlist, everything if none.
     playlist: Option<i64>,
@@ -70,9 +73,10 @@ fn fold(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).map(plain).collect()
 }
 
-fn matches(row: &Row, words: &[String]) -> bool {
-    let text = fold(&format!("{} {}", row.title, row.artist));
-    words.iter().all(|w| text.contains(w.as_str()))
+fn matches(folded: &[String], words: &[String]) -> bool {
+    words
+        .iter()
+        .all(|w| folded.iter().any(|text| text.contains(w.as_str())))
 }
 
 /// The tempo fader reaches from one tempo to the other, also at half or double time.
@@ -100,8 +104,7 @@ fn goes_with(row: &Row, playing: Playing, range: f64) -> bool {
     key && tempo
 }
 
-fn order(rows: &[Row], shown: &mut [usize], (by, down): (Sort, bool)) {
-    let text = |a: &str, b: &str| fold(a).cmp(&fold(b));
+fn order(rows: &[Row], folded: &[[String; 2]], shown: &mut [usize], (by, down): (Sort, bool)) {
     // Tracks without the value go last in both directions.
     let number = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(a), Some(b)) if down => b.total_cmp(&a),
@@ -109,10 +112,11 @@ fn order(rows: &[Row], shown: &mut [usize], (by, down): (Sort, bool)) {
         (a, b) => b.is_some().cmp(&a.is_some()),
     };
     shown.sort_by(|&a, &b| {
+        let ([title, artist], [other_title, other_artist]) = (&folded[a], &folded[b]);
         let (a, b) = (&rows[a], &rows[b]);
         let words = match by {
-            Sort::Title => text(&a.title, &b.title),
-            Sort::Artist => text(&a.artist, &b.artist).then_with(|| text(&a.title, &b.title)),
+            Sort::Title => title.cmp(other_title),
+            Sort::Artist => artist.cmp(other_artist).then_with(|| title.cmp(other_title)),
             Sort::Bpm => return number(a.grid.map(|g| g.bpm), b.grid.map(|g| g.bpm)),
             Sort::Time => return number(a.seconds, b.seconds),
             Sort::Key => {
@@ -128,6 +132,7 @@ impl LibraryView {
     pub fn new() -> Self {
         Self {
             rows: vec![],
+            folded: vec![],
             playlists: vec![],
             playlist: None,
             members: vec![],
@@ -154,7 +159,7 @@ impl LibraryView {
             return Ok(());
         }
         self.revision = revision;
-        self.rows = library.tracks()?;
+        self.set_rows(library.tracks()?);
         self.playlists = library.playlists()?;
         self.members = self
             .playlist
@@ -163,6 +168,11 @@ impl LibraryView {
             .unwrap_or_default();
         self.filter();
         Ok(())
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>) {
+        self.folded = rows.iter().map(|r| [fold(&r.title), fold(&r.artist)]).collect();
+        self.rows = rows;
     }
 
     /// Only tracks that go with this one, or all of them.
@@ -175,15 +185,16 @@ impl LibraryView {
 
     fn filter(&mut self) {
         let words: Vec<String> = fold(&self.search).split_whitespace().map(String::from).collect();
+        let members: HashSet<i64> = self.members.iter().copied().collect();
         self.shown = (0..self.rows.len())
             .filter(|&i| {
                 let row = &self.rows[i];
-                (self.playlist.is_none() || self.members.contains(&row.id))
-                    && matches(row, &words)
+                (self.playlist.is_none() || members.contains(&row.id))
+                    && matches(&self.folded[i], &words)
                     && self.filtered_for.is_none_or(|(p, range)| goes_with(row, p, range))
             })
             .collect();
-        order(&self.rows, &mut self.shown, self.sort);
+        order(&self.rows, &self.folded, &mut self.shown, self.sort);
     }
 
     fn move_by(&mut self, steps: i32) {
@@ -510,12 +521,12 @@ mod tests {
 
     fn view() -> LibraryView {
         let mut v = LibraryView::new();
-        v.rows = vec![
+        v.set_rows(vec![
             row(1, "Canción", "Zoé", Some(128.0), Some(0)),
             row(2, "Árbol", "Ana", None, None),
             row(3, "Beat", "Ana", Some(64.5), Some(21)),
             row(4, "Drop", "Bob", Some(150.0), Some(0)),
-        ];
+        ]);
         v.filter();
         v
     }

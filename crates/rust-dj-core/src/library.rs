@@ -154,9 +154,10 @@ impl Library {
         Ok(self.db().query_row(&sql, [id], row)?)
     }
 
-    pub fn next_unanalyzed(&self) -> Result<Option<Row>> {
-        let sql = format!("SELECT {COLUMNS} FROM tracks WHERE seconds IS NULL ORDER BY id LIMIT 1");
-        Ok(self.db().query_row(&sql, [], row).optional()?)
+    /// The next one after the track `after`, in the order they were added.
+    pub fn next_unanalyzed(&self, after: i64) -> Result<Option<Row>> {
+        let sql = format!("SELECT {COLUMNS} FROM tracks WHERE seconds IS NULL AND id > ? ORDER BY id LIMIT 1");
+        Ok(self.db().query_row(&sql, [after], row).optional()?)
     }
 
     pub fn save_analysis(&self, id: i64, seconds: f64, analysis: &Analysis) -> Result<()> {
@@ -416,7 +417,7 @@ mod tests {
         let id = add(&l, "a");
         assert_eq!(add(&l, "a"), id);
         assert!(l.contains(Path::new("/music/a.mp3")).unwrap());
-        assert_eq!(l.next_unanalyzed().unwrap().unwrap().id, id);
+        assert_eq!(l.next_unanalyzed(0).unwrap().unwrap().id, id);
         let analysis = Analysis {
             grid: Some(Grid {
                 bpm: 128.0,
@@ -432,10 +433,10 @@ mod tests {
             (analysis.grid, analysis.key, Some(180.0))
         );
         assert_eq!(l.wave(id).unwrap(), analysis.wave);
-        assert!(l.next_unanalyzed().unwrap().is_none());
+        assert!(l.next_unanalyzed(0).unwrap().is_none());
         let bad = add(&l, "b");
         l.mark_unreadable(bad).unwrap();
-        assert!(l.next_unanalyzed().unwrap().is_none());
+        assert!(l.next_unanalyzed(0).unwrap().is_none());
     }
 
     #[test]

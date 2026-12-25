@@ -19,6 +19,7 @@ use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
 use rust_dj_core::recorder::Recorder;
 use rust_dj_core::sounds;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -27,6 +28,10 @@ use std::time::{Duration, Instant};
 
 /// How long a message stays.
 const TOAST: Duration = Duration::from_secs(5);
+/// Errors that are remembered.
+const ERRORS: usize = 200;
+/// Between looks at the settings that change outside of the panel, like the ones of the mixer.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
 /// Between attempts to get the sound back.
 const RETRY: Duration = Duration::from_secs(2);
 /// Without anything moving, how often it looks for what changes by itself: messages, the clock of a recording...
@@ -63,6 +68,11 @@ pub struct App {
     /// The library takes the place of the decks.
     expanded: bool,
     toast: Option<(String, Instant)>,
+    /// What went wrong since the app started, the last one at the end.
+    errors: Vec<String>,
+    /// Settings of the mixer and the decks as they are in the library.
+    saved: HashMap<String, String>,
+    saved_at: Instant,
 }
 
 fn data_dir() -> PathBuf {
@@ -194,6 +204,9 @@ impl App {
             recorder: None,
             expanded: false,
             toast: None,
+            errors: vec![],
+            saved: HashMap::new(),
+            saved_at: Instant::now(),
         };
         app.show(Shown::parse(&app.library.setting("shown")));
         for i in 0..SAMPLES {
@@ -208,9 +221,75 @@ impl App {
     }
 
     fn check<T>(&mut self, result: rust_dj_core::Result<T>) -> Option<T> {
-        result
-            .map_err(|e| self.toast = Some((e.to_string(), Instant::now())))
-            .ok()
+        result.map_err(|e| self.fail(e.to_string())).ok()
+    }
+
+    /// Tells an error, and keeps it in the list.
+    fn fail(&mut self, error: String) {
+        if self.errors.len() == ERRORS {
+            self.errors.remove(0);
+        }
+        self.errors.push(error.clone());
+        self.toast = Some((error, Instant::now()));
+    }
+
+    /// Settings that change with the engine or the board, not only in their panel.
+    fn mixer_settings(&self) -> Vec<(String, String)> {
+        let state = &self.remote.state;
+        let mut all = vec![
+            ("crossfader".into(), settings::crossfade_text(&state.crossfade())),
+            ("wave_view".into(), (self.view as usize).to_string()),
+            ("wave_reach".into(), self.reach.to_string()),
+            ("sync".into(), (state.sync() as u32).to_string()),
+        ];
+        for (d, deck) in state.decks.iter().enumerate() {
+            all.push((format!("key_lock.{d}"), deck.key_lock.get().to_string()));
+            all.push((format!("quantize.{d}"), deck.quantize.get().to_string()));
+            all.push((format!("motor.{d}"), deck_view::motor_text(&deck.motor())));
+        }
+        all
+    }
+
+    /// Saves them as they change: a crash must not lose them.
+    fn save_mixer(&mut self) {
+        // Until the engine has read the saved ones, it only has the defaults.
+        if self.remote.pending() {
+            return;
+        }
+        self.saved_at = Instant::now();
+        for (key, value) in self.mixer_settings() {
+            if self.saved.get(&key) != Some(&value) {
+                let done = self.library.set_setting(&key, &value);
+                self.check(done);
+                self.saved.insert(key, value);
+            }
+        }
+    }
+
+    /// Button with everything that went wrong.
+    fn error_list(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let count = self.errors.len();
+        let word = if count == 1 { "error" } else { t("errors", "errores") };
+        let text = RichText::new(format!("{count} {word}")).small().color(p.tint("red"));
+        let button = ui.button(text);
+        Popup::menu(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(520.0);
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    for error in self.errors.iter().rev() {
+                        ui.add(egui::Label::new(RichText::new(error).small()).wrap());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(t("Copy", "Copiar")).clicked() {
+                        ui.ctx().copy_text(self.errors.join("\n"));
+                    }
+                    if ui.button(t("Clear", "Borrar")).clicked() {
+                        self.errors.clear();
+                    }
+                });
+            });
     }
 
     fn load_sample(&mut self, i: usize, path: String) {
@@ -519,6 +598,9 @@ impl App {
                     self.video.open = !self.video.open;
                 }
                 self.record_button(ui);
+                if !self.errors.is_empty() {
+                    self.error_list(ui, p);
+                }
                 self.menu_width = ui.min_rect().width();
                 if let Some((text, at)) = &self.toast
                     && at.elapsed() < TOAST
@@ -809,10 +891,13 @@ impl eframe::App for App {
         if let Some(error) = self.recorder.as_ref().and_then(Recorder::error) {
             self.recorder = None;
             let text = t("The recording stopped", "La grabación se ha parado");
-            self.toast = Some((format!("{text}: {error}"), Instant::now()));
+            self.fail(format!("{text}: {error}"));
         }
-        if let Some(error) = self.jobs.errors().pop() {
-            self.toast = Some((error, Instant::now()));
+        for error in self.jobs.errors() {
+            self.fail(error);
+        }
+        if self.saved_at.elapsed() > SAVE_EVERY {
+            self.save_mixer();
         }
         let (library, revision) = (self.library.clone(), self.jobs.revision());
         for d in 0..DECKS {
@@ -870,22 +955,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.recorder = None;
-        let fade = settings::crossfade_text(&self.remote.state.crossfade());
-        let _ = self.library.set_setting("crossfader", &fade);
-        let _ = self.library.set_setting("wave_view", &(self.view as usize).to_string());
-        let _ = self.library.set_setting("wave_reach", &self.reach.to_string());
-        let sync = self.remote.state.sync() as u32;
-        let _ = self.library.set_setting("sync", &sync.to_string());
-        for d in 0..DECKS {
-            let lock = self.remote.state.decks[d].key_lock.get();
-            let _ = self.library.set_setting(&format!("key_lock.{d}"), &lock.to_string());
-            let beats = self.remote.state.decks[d].quantize.get();
-            let _ = self.library.set_setting(&format!("quantize.{d}"), &beats.to_string());
-            let motor = self.remote.state.decks[d].motor();
-            let _ = self
-                .library
-                .set_setting(&format!("motor.{d}"), &deck_view::motor_text(&motor));
-        }
+        self.save_mixer();
     }
 }
 
