@@ -59,6 +59,10 @@ key by semitones, or to one that mixes with the other deck.
 
 **Flip** records your jumps, loops and slices of a track and makes them again, to play your own edit of it. It is saved with the track.
 
+**Video**: with [ffmpeg](https://ffmpeg.org) installed and in the `PATH`, the library also takes MP4, MKV, MOV, WebM and AVI. A video with the
+name of a song next to it, like `song.mp3` and `song.mp4`, plays with it too. The **Video** button shows up with the first one that you load and
+opens a window for a second screen, where the faders and the crossfader mix the pictures. Double click makes it fill the screen.
+
 **Q** (quantize) rounds cues and loops to the beat, and keeps the rhythm when it jumps to them. Right click chooses how much.
 
 ## Audio output

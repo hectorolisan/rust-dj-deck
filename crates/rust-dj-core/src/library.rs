@@ -3,7 +3,7 @@
 use crate::Result;
 use crate::analysis::{Analysis, Column, Key};
 use crate::deck::{Bounds, Grid, HOT_CUES, LOOPS, Leap};
-use crate::decode::{EXTENSIONS, Tags};
+use crate::decode::{Tags, extensions};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -369,7 +369,7 @@ pub fn is_sound(path: &Path) -> bool {
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
     // macOS leaves `._song.mp3` files that are not sound.
     let hidden = path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._"));
-    !hidden && EXTENSIONS.iter().any(|e| extension.eq_ignore_ascii_case(e))
+    !hidden && extensions().iter().any(|e| extension.eq_ignore_ascii_case(e))
 }
 
 #[cfg(test)]

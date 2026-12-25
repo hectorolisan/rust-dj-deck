@@ -10,6 +10,7 @@ mod mapping_view;
 mod mixer_view;
 mod settings;
 mod theme;
+mod video_view;
 mod wave;
 mod widgets;
 

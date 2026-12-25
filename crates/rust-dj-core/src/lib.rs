@@ -13,6 +13,7 @@ pub mod recorder;
 pub mod sounds;
 pub mod stems;
 mod stretch;
+pub mod video;
 
 pub use dsp::FX_NAMES;
 

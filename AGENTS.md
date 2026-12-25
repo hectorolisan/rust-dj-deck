@@ -50,6 +50,8 @@ commands through `Remote` and read the same state, so neither talks to the other
   downloaded on first use from a pinned revision and checked by SHA-256. `separate` does the overlap-add and takes the model as a closure, so tests need no
   model. `Cache` keeps 4 WAVs per track in `<data>/stems`, named by the hash of its path.
 - `library.rs`: SQLite in the data dir (`dev.hectorolisan.rust-dj-deck`), also the settings (`setting`/`set_setting`).
+- `video.rs`: the ffmpeg of the system, found in the `PATH`, decodes the pictures of a track (itself a video, or one with its name next to it) and the
+  sound of the videos. One `Player` per deck follows its position in a thread. It is optional: without it nothing about video shows. `video_view.rs` is the window.
 - `recorder.rs`: the callback pushes the limited master to an `rtrb` queue (`Command::Record`) and a thread writes the WAV. Its header is rewritten every second, so a set
   survives a crash.
 - `sounds.rs`: the default sounds of the sampler, synthesized. A pad gets its own only while its `sample.N` setting was never saved: an empty one means that the user

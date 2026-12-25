@@ -351,7 +351,7 @@ impl Default for Crossfade {
 
 impl Crossfade {
     /// Gains of both decks for a position from 0 to 1.
-    fn gains(self, x: f32) -> [f32; DECKS] {
+    pub fn gains(self, x: f32) -> [f32; DECKS] {
         if self.off {
             return [1.0; DECKS];
         }

@@ -1,7 +1,7 @@
 //! Reads whole files into memory, so nothing touches the disk while a track plays.
 
-use crate::Result;
 use crate::deck::Audio;
+use crate::{Result, video};
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::errors::Error;
@@ -10,7 +10,17 @@ use symphonia::core::formats::{FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::{MetadataRevision, StandardTag};
 
-pub const EXTENSIONS: [&str; 4] = ["mp3", "wav", "flac", "ogg"];
+const EXTENSIONS: [&str; 4] = ["mp3", "wav", "flac", "ogg"];
+
+/// Files that can be opened. The videos need ffmpeg.
+pub fn extensions() -> Vec<&'static str> {
+    let videos = if video::available() {
+        &video::EXTENSIONS[..]
+    } else {
+        &[]
+    };
+    [&EXTENSIONS[..], videos].concat()
+}
 
 /// Longest track, so a broken or huge file cannot fill the memory.
 const MAX_SECONDS: usize = 3 * 3600;
@@ -25,6 +35,9 @@ fn open(path: &Path) -> Result<Box<dyn FormatReader>> {
 }
 
 pub fn decode(path: &Path) -> Result<Audio> {
+    if video::is_video(path) {
+        return video::sound(path, MAX_SECONDS);
+    }
     let mut format = open(path)?;
     let track = format.default_track(TrackType::Audio).ok_or("no audio track")?;
     let id = track.id;
@@ -93,9 +106,10 @@ fn collect(revision: &MetadataRevision, tags: &mut Tags) {
 
 /// Title and artist. The file name stands in for a missing title.
 pub fn tags(path: &Path) -> Result<Tags> {
-    let mut format = open(path)?;
     let mut tags = Tags::default();
-    if let Some(revision) = format.metadata().skip_to_latest() {
+    if !video::is_video(path)
+        && let Some(revision) = open(path)?.metadata().skip_to_latest()
+    {
         collect(revision, &mut tags);
     }
     if tags.title.is_empty() {

@@ -4,6 +4,7 @@ use crate::library_view::{Action, LibraryView, Playing};
 use crate::mapping_view;
 use crate::mixer_view::{self, SampleAction};
 use crate::theme::Palette;
+use crate::video_view::VideoView;
 use crate::wave::{self, View};
 use crate::widgets::{self, Icon, card};
 use crate::{credit, files, settings, theme};
@@ -47,6 +48,8 @@ pub struct App {
     events: Receiver<Event>,
     decks: [DeckView; DECKS],
     view: View,
+    menu_width: f32,
+    video: VideoView,
     /// Seconds that the waveforms show.
     reach: f64,
     browser: LibraryView,
@@ -173,6 +176,8 @@ impl App {
             events,
             decks: Default::default(),
             view,
+            menu_width: 0.0,
+            video: Default::default(),
             reach,
             browser: LibraryView::new(),
             samples: Default::default(),
@@ -223,7 +228,7 @@ impl App {
                 (i, String::new())
             }
             SampleAction::Pick(i) => {
-                let files = rfd::FileDialog::new().add_filter("audio", &decode::EXTENSIONS);
+                let files = rfd::FileDialog::new().add_filter("audio", &decode::extensions());
                 let Some(path) = files.pick_file().and_then(|p| p.to_str().map(String::from)) else {
                     return;
                 };
@@ -412,6 +417,7 @@ impl App {
                 (t("○ No controller", "○ Sin controladora"), p.muted)
             };
             ui.label(RichText::new(text).small().color(color));
+            let toast = self.toast.as_ref().filter(|(_, at)| at.elapsed() < TOAST);
             let (text, color) = if self.output.lost() {
                 (t("No audio output", "Sin salida de audio").to_owned(), p.tint("red"))
             } else {
@@ -422,7 +428,16 @@ impl App {
                 };
                 (format!("{}{phones}", self.output.name), p.muted)
             };
-            ui.label(RichText::new(text).small().color(color));
+            let busy = if self.jobs.busy() { 80.0 } else { 0.0 };
+            // A message takes its place. The rest is for the menu, as wide as it was in the last frame.
+            let room = ui.available_width() - self.menu_width - busy - 2.0 * ui.spacing().item_spacing.x;
+            if toast.is_none() && room > 0.0 {
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    let label = egui::Label::new(RichText::new(&text).small().color(color)).truncate();
+                    ui.add(label).on_hover_text(&text);
+                });
+            }
             if self.jobs.busy() {
                 ui.label(RichText::new(t("Analyzing...", "Analizando...")).small().color(p.brand));
             }
@@ -464,7 +479,17 @@ impl App {
                 if button.on_hover_text(help).clicked() {
                     self.panel.set_assist(!assist);
                 }
+                // Only when there is something to see.
+                let video = self
+                    .decks
+                    .iter()
+                    .filter_map(|d| d.loaded.as_ref())
+                    .any(|l| l.video.is_some());
+                if (video || self.video.open) && widgets::menu(ui, Icon::Video, "Video", self.video.open).clicked() {
+                    self.video.open = !self.video.open;
+                }
                 self.record_button(ui);
+                self.menu_width = ui.min_rect().width();
                 if let Some((text, at)) = &self.toast
                     && at.elapsed() < TOAST
                 {
@@ -690,7 +715,7 @@ impl App {
             }
             Some(Action::AddFolder) => self.jobs.add(dialog().pick_folders().unwrap_or_default()),
             Some(Action::AddFiles) => {
-                let files = dialog().add_filter("audio", &decode::EXTENSIONS);
+                let files = dialog().add_filter("audio", &decode::extensions());
                 self.jobs.add(files.pick_files().unwrap_or_default());
             }
             None => {}
@@ -744,6 +769,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let state = &self.remote.state;
+        let gains = state.crossfade().gains(state.crossfader.get());
+        let sources = std::array::from_fn(|d| {
+            let video = self.decks[d].loaded.as_ref()?.video.as_deref()?;
+            let level = state.decks[d].volume.get() * gains[d];
+            Some((video, self.decks[d].position(), level))
+        });
+        self.video.show(ui.ctx(), sources);
         // Other programs can make the window smaller than its minimum, and nothing fits then.
         if ui.available_width() < 900.0 || ui.available_height() < 620.0 {
             return;
