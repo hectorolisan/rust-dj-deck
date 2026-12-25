@@ -186,7 +186,7 @@ pub fn segments<T: PartialEq + Copy>(
     value: &mut T,
     width: f32,
 ) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
     ui.painter().rect_filled(rect, 7, p.fg.gamma_multiply(0.07));
     let cell = vec2(width / options.len() as f32, rect.height());
     for (i, (option, text)) in options.iter().enumerate() {
