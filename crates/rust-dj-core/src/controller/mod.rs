@@ -214,7 +214,7 @@ fn ports() -> Vec<String> {
     )
 }
 
-fn connect(name: &str, remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Notify) -> crate::Result<Connection> {
+fn connect(name: &str, remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Sender<Event>) -> crate::Result<Connection> {
     let input = MidiInput::new("rust-dj-deck")?;
     let output = MidiOutput::new("rust-dj-deck")?;
     let find = input
@@ -244,17 +244,16 @@ fn connect(name: &str, remote: &Arc<Remote>, panel: &Arc<Panel>, events: &Notify
             move |_, message, ()| {
                 let act = |action| match action {
                     Action::Engine(command) => remote.send(command),
-                    Action::App(event) => events.send(event),
+                    Action::App(event) => drop(events.send(event)),
                 };
                 let (state, now) = (&remote.state, Instant::now());
-                let learning = panel.mapping.learning().is_some();
-                if hands.handle(&from_device, message, state, &panel, now, act) {
-                    if learning {
-                        (events.wake)();
-                    }
-                } else if let Some(mapper) = &board {
+                if !hands.handle(&from_device, message, state, &panel, now, act)
+                    && let Some(mapper) = &board
+                {
                     mapper.lock().unwrap().handle(message, state, &panel, now, act);
                 }
+                // Also for what only changes `Panel`.
+                remote.wake();
             },
             (),
         )
@@ -313,20 +312,6 @@ impl Connection {
     }
 }
 
-/// Channel to the interface that also wakes it up.
-#[derive(Clone)]
-struct Notify {
-    events: Sender<Event>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-}
-
-impl Notify {
-    fn send(&self, event: Event) {
-        let _ = self.events.send(event);
-        (self.wake)();
-    }
-}
-
 pub struct Controller {
     connected: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -337,19 +322,10 @@ const LIGHTS_EVERY: Duration = Duration::from_millis(30);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 impl Controller {
-    /// Looks for a board until it is dropped. `wake` is called after each event.
-    pub fn start(
-        remote: Arc<Remote>,
-        panel: Arc<Panel>,
-        events: Sender<Event>,
-        wake: impl Fn() + Send + Sync + 'static,
-    ) -> Self {
+    /// Looks for a board until it is dropped. After each event it calls `Remote::wake`.
+    pub fn start(remote: Arc<Remote>, panel: Arc<Panel>, events: Sender<Event>) -> Self {
         let connected = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let notify = Notify {
-            events,
-            wake: Arc::new(wake),
-        };
         let (is_connected, stopped) = (connected.clone(), stop.clone());
         let thread = thread::spawn(move || {
             let mut connections: Vec<Connection> = vec![];
@@ -363,7 +339,7 @@ impl Controller {
                     for name in ports.iter().filter(|n| wanted(n)) {
                         // Fails while another program has the device; the next try may work.
                         if !connections.iter().any(|c| c.name == *name)
-                            && let Ok(connection) = connect(name, &remote, &panel, &notify)
+                            && let Ok(connection) = connect(name, &remote, &panel, &events)
                         {
                             connections.push(connection);
                         }
@@ -378,7 +354,7 @@ impl Controller {
                     if !board {
                         (0..DECKS).for_each(|d| panel.set_pads(d, None));
                     }
-                    (notify.wake)();
+                    remote.wake();
                 }
                 thread::sleep(LIGHTS_EVERY);
             }

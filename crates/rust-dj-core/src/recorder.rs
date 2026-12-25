@@ -185,10 +185,7 @@ mod tests {
 
     /// Two seconds of a sample through the engine.
     fn play(engine: &mut Engine, remote: &Remote) {
-        let sound = Audio {
-            rate: RATE,
-            frames: (0..2 * RATE).map(|i| [(i as f32 * 0.05).sin() * 0.5, 0.25]).collect(),
-        };
+        let sound = Audio::new(RATE, (0..2 * RATE).map(|i| [(i as f32 * 0.05).sin() * 0.5, 0.25]));
         remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
         remote.send(Command::PlaySample(0));
         let mut out = vec![0.0; 441 * 2];
@@ -208,7 +205,7 @@ mod tests {
         let audio = decode(&path).unwrap();
         assert_eq!((audio.rate, audio.frames.len()), (RATE, 2 * RATE as usize));
         for i in [100, 30_000, 80_000] {
-            let [l, r] = audio.frames[i];
+            let [l, r] = audio.frame(i).unwrap();
             assert!((l - (i as f32 * 0.05).sin() * 0.5).abs() < 1e-3 && (r - 0.25).abs() < 1e-3);
         }
         // The next one does not write over it.

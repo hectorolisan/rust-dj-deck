@@ -423,10 +423,7 @@ mod tests {
             for d in 0..2 {
                 let track = Track {
                     id: d as i64 + 1,
-                    audio: Audio {
-                        rate: 44_100,
-                        frames: vec![[0.1; 2]; 44_100 * 30],
-                    },
+                    audio: Audio::new(44_100, vec![[0.1; 2]; 44_100 * 30]),
                     grid: Some(Grid { bpm: 120.0, first: 0.0 }),
                     cues: [None; HOT_CUES],
                     loops: Default::default(),
@@ -769,10 +766,7 @@ mod tests {
         b.press(0x96, 0x2B);
         assert_eq!(b.deck(0).fx_target(), None);
 
-        let sound = Audio {
-            rate: 44_100,
-            frames: vec![[0.1; 2]; 44_100],
-        };
+        let sound = Audio::new(44_100, vec![[0.1; 2]; 44_100]);
         b.remote.send(Command::LoadSample(6, Some(Arc::new(sound))));
         b.press(0x97, 0x32);
         assert!(b.remote.state.samples[6].get() && b.lit(0x97, 0x32));

@@ -127,6 +127,10 @@ impl Eq {
 pub struct Filter {
     rate: f32,
     pub knob: Smooth,
+    /// Where the knob was for `g` and `amount`: they are slow to work out.
+    tuned: f32,
+    g: f32,
+    amount: f32,
     s: [[f32; 2]; 2],
 }
 
@@ -138,20 +142,27 @@ impl Filter {
         Self {
             rate,
             knob: Smooth::new(0.0, 15.0, rate),
+            tuned: f32::NAN,
+            g: 0.0,
+            amount: 0.0,
             s: [[0.0; 2]; 2],
         }
     }
 
     pub fn run(&mut self, x: Frame) -> Frame {
         let knob = self.knob.next();
-        let amount = ((knob.abs() - FILTER_DEAD) / (1.0 - FILTER_DEAD)).max(0.0);
-        let freq = if knob < 0.0 {
-            20_000.0 * (80.0f32 / 20_000.0).powf(amount)
-        } else {
-            20.0 * (8_000.0f32 / 20.0).powf(amount)
-        };
+        if knob != self.tuned {
+            self.tuned = knob;
+            self.amount = ((knob.abs() - FILTER_DEAD) / (1.0 - FILTER_DEAD)).max(0.0);
+            let freq = if knob < 0.0 {
+                20_000.0 * (80.0f32 / 20_000.0).powf(self.amount)
+            } else {
+                20.0 * (8_000.0f32 / 20.0).powf(self.amount)
+            };
+            self.g = (PI * (freq / self.rate).min(0.49)).tan();
+        }
         // Topology preserving state variable filter: stable while the knob moves.
-        let g = (PI * (freq / self.rate).min(0.49)).tan();
+        let (g, amount) = (self.g, self.amount);
         let k = 1.2;
         let a1 = 1.0 / (1.0 + g * (g + k));
         // Fades in just out of the center, so entering the filter does not click.
@@ -173,6 +184,9 @@ impl Filter {
 fn flush(x: f32) -> f32 {
     if x.abs() < 1e-15 { 0.0 } else { x }
 }
+
+/// -120 dB.
+pub const SILENT: f32 = 1e-6;
 
 pub const FX: usize = 3;
 pub const FX_NAMES: [&str; FX] = ["Echo", "Reverb", "Crush"];
@@ -201,7 +215,10 @@ impl Line {
 
     fn push(&mut self, x: f32) {
         self.buf[self.at] = flush(x);
-        self.at = (self.at + 1) % self.buf.len();
+        self.at += 1;
+        if self.at == self.buf.len() {
+            self.at = 0;
+        }
     }
 
     fn comb(&mut self, x: f32) -> f32 {
@@ -228,15 +245,19 @@ pub struct Fx {
     allpasses: [[Line; 2]; 2],
     held: Frame,
     hold: u32,
+    /// Frames since something was heard.
+    quiet: usize,
 }
 
 impl Fx {
     pub fn new(rate: f32) -> Self {
         let line = |len: usize, ch: usize| Line::new(((len + ch * SPREAD) as f32 * rate / 44_100.0) as usize);
+        let len = (ECHO_SECONDS * rate) as usize;
         Self {
             rate,
             on: [Smooth::new(0.0, 10.0, rate); FX],
-            echo: vec![[0.0; 2]; (ECHO_SECONDS * rate) as usize],
+            quiet: len,
+            echo: vec![[0.0; 2]; len],
             echo_at: 0,
             combs: std::array::from_fn(|ch| COMBS.map(|len| line(len, ch))),
             allpasses: std::array::from_fn(|ch| ALLPASSES.map(|len| line(len, ch))),
@@ -255,6 +276,11 @@ impl Fx {
         let (echo, reverb, crush) = (echo.next(), reverb.next(), crush.next());
 
         let len = self.echo.len();
+        let off = echo == 0.0 && reverb == 0.0 && crush == 0.0;
+        // Once the tails are gone there is nothing to do.
+        if (off || x == [0.0; 2]) && self.quiet >= len {
+            return x;
+        }
         // Half beat repeats.
         let delay = ((beat * 0.5 * self.rate) as usize).clamp(1, len - 1);
         let wet = self.echo[(self.echo_at + len - delay) % len];
@@ -281,7 +307,10 @@ impl Fx {
             self.hold = (self.rate / 6_000.0) as u32;
         }
         self.hold -= 1;
-        std::array::from_fn(|ch| y[ch] + (self.held[ch] - y[ch]) * crush)
+        let out: Frame = std::array::from_fn(|ch| y[ch] + (self.held[ch] - y[ch]) * crush);
+        let heard = !(off || x == [0.0; 2]) || (0..2).any(|ch| (out[ch] - x[ch]).abs() > SILENT);
+        self.quiet = if heard { 0 } else { self.quiet + 1 };
+        out
     }
 }
 
@@ -326,6 +355,29 @@ mod tests {
             }
         }
         peak / 0.5
+    }
+
+    #[test]
+    fn effects_rest_after_their_tail() {
+        let mut fx = Fx::new(RATE);
+        for slot in 0..2 {
+            fx.set(slot, true);
+        }
+        for _ in 0..22_050 {
+            fx.run([0.5; 2], 0.5);
+        }
+        for slot in 0..2 {
+            fx.set(slot, false);
+        }
+        assert!((0..22_050).any(|_| fx.run([0.0; 2], 0.5)[0].abs() > 0.1));
+        for _ in 0..20 * 44_100 {
+            fx.run([0.0; 2], 0.5);
+        }
+        assert!(fx.quiet >= fx.echo.len());
+        assert_eq!(fx.run([0.3; 2], 0.5), [0.3; 2]);
+        // They wake up with the first sound.
+        fx.set(0, true);
+        assert!((0..44_100).any(|i| (fx.run([if i < 9000 { 0.5 } else { 0.0 }; 2], 0.5)[0]).abs() > 0.1 && i > 11_000));
     }
 
     #[test]

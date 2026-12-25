@@ -38,7 +38,12 @@ impl VideoView {
             self.pictures = Default::default();
             return;
         }
-        let players = self.players.get_or_insert_default();
+        let players = self.players.get_or_insert_with(|| {
+            std::array::from_fn(|_| {
+                let ctx = ctx.clone();
+                Player::new(move || ctx.request_repaint())
+            })
+        });
         for (d, player) in players.iter().enumerate() {
             player.follow(sources[d].map(|(path, at, _)| (path, at)));
             let picture = player.picture();

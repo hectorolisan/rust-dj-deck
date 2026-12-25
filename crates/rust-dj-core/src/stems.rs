@@ -32,12 +32,12 @@ fn weight(i: usize) -> f32 {
 
 fn resample(audio: &Audio, i: usize) -> [f32; 2] {
     if audio.rate == RATE {
-        return audio.frames.get(i).copied().unwrap_or_default();
+        return audio.frame(i).unwrap_or_default();
     }
     let at = i as f64 * f64::from(audio.rate) / f64::from(RATE);
     let (n, part) = (at as usize, at.fract() as f32);
-    let a = audio.frames.get(n).copied().unwrap_or_default();
-    let b = audio.frames.get(n + 1).copied().unwrap_or(a);
+    let a = audio.frame(n).unwrap_or_default();
+    let b = audio.frame(n + 1).unwrap_or(a);
     std::array::from_fn(|c| a[c] + (b[c] - a[c]) * part)
 }
 
@@ -224,7 +224,7 @@ impl Cache {
             if (audio.seconds() - seconds).abs() > 0.1 {
                 return Ok(None);
             }
-            *part = audio.frames.iter().map(|f| f.map(|v| (v * 32_768.0) as i16)).collect();
+            *part = audio.frames;
         }
         Ok(Some(stems))
     }
@@ -244,13 +244,11 @@ mod tests {
     use std::cell::Cell;
 
     fn tone(rate: u32, seconds: f64) -> Audio {
-        let frames = (0..(f64::from(rate) * seconds) as usize)
-            .map(|i| {
-                let v = (i as f64 / f64::from(rate) * 200.0 * std::f64::consts::TAU).sin() as f32;
-                [v * 0.8, v * 0.4]
-            })
-            .collect();
-        Audio { rate, frames }
+        let frames = (0..(f64::from(rate) * seconds) as usize).map(|i| {
+            let v = (i as f64 / f64::from(rate) * 200.0 * std::f64::consts::TAU).sin() as f32;
+            [v * 0.8, v * 0.4]
+        });
+        Audio::new(rate, frames)
     }
 
     /// Gives stem n the input times (n + 1) / 10.

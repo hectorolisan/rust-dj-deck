@@ -4,10 +4,10 @@
 use crate::deck::{
     Audio, Bounds, Curve, Deck, FLIP, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_MOTOR, Motor, STEMS, Stems, Track,
 };
-use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
+use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, SILENT, Smooth, add, scale};
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DECKS: usize = 2;
 pub const SAMPLES: usize = 8;
@@ -279,9 +279,19 @@ pub struct State {
     /// The disk was too slow and the recording lost some sound.
     pub record_gap: Flag,
     sync: AtomicU32,
+    /// Commands done.
+    done: AtomicU64,
 }
 
 impl State {
+    /// Something changes without anyone touching it.
+    pub fn moving(&self) -> bool {
+        // Under this the meters are empty.
+        let heard = |level: &F32| level.get() > 0.005;
+        let deck = |d: &DeckState| d.playing.get() || d.braking.get() || heard(&d.level);
+        self.decks.iter().any(deck) || heard(&self.level) || self.samples.iter().any(Flag::get)
+    }
+
     pub fn crossfade(&self) -> Crossfade {
         Crossfade {
             power: self.fade_power.get(),
@@ -302,12 +312,34 @@ pub struct Remote {
     trash: Mutex<Consumer<Trash>>,
     pub rate: u32,
     pub state: Arc<State>,
+    /// Commands sent.
+    sent: AtomicU64,
+    changed: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Remote {
     pub fn send(&self, command: Command) {
         // Full only when the audio is stopped: there is nobody to drive.
-        let _ = self.commands.lock().unwrap().push(command);
+        if self.commands.lock().unwrap().push(command).is_ok() {
+            self.sent.fetch_add(1, Relaxed);
+        }
+        self.wake();
+    }
+
+    /// `wake` is called when there may be something new to show, from any thread but the one of the sound.
+    pub fn on_change(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.changed.set(Box::new(wake));
+    }
+
+    pub fn wake(&self) {
+        if let Some(wake) = self.changed.get() {
+            wake();
+        }
+    }
+
+    /// Some commands are not in `state` yet.
+    pub fn pending(&self) -> bool {
+        self.state.done.load(Acquire) != self.sent.load(Relaxed)
     }
 
     pub fn deck(&self, deck: usize, command: DeckCommand) {
@@ -389,6 +421,9 @@ impl From<u32> for SyncMode {
     }
 }
 
+/// Frames of silence after which the filters of a deck rest.
+const RING: u32 = 1000;
+
 struct Channel {
     deck: Deck,
     synced: bool,
@@ -406,6 +441,8 @@ struct Channel {
     fx_target: Option<usize>,
     fx: Fx,
     peak: f32,
+    /// Frames without any sound.
+    quiet: u32,
 }
 
 impl Channel {
@@ -426,6 +463,7 @@ impl Channel {
             fx_target: None,
             fx: Fx::new(rate),
             peak: 0.0,
+            quiet: 0,
         }
     }
 
@@ -433,10 +471,21 @@ impl Channel {
     fn run(&mut self, beat: f32) -> Frame {
         let (wet, dry) = self.deck.run(self.fx_target.filter(|_| self.deck.stems.is_some()));
         let x = add(self.fx.run(wet, beat), dry);
+        // The filters ring for a moment and then go down to numbers so small that they are very slow.
+        let silent = x == [0.0; 2];
+        if silent && self.quiet > RING {
+            return x;
+        }
         let x = scale(x, self.trim_level.next());
         self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
         let x = self.eq.run(x);
-        self.filter.run(x)
+        let x = self.filter.run(x);
+        self.quiet = if silent && x.iter().all(|v| v.abs() < SILENT) {
+            self.quiet + 1
+        } else {
+            0
+        };
+        x
     }
 }
 
@@ -469,6 +518,7 @@ pub struct Engine {
     phones: Limiter,
     record: Option<Producer<Frame>>,
     sync: SyncMode,
+    done: u64,
 }
 
 impl Engine {
@@ -496,6 +546,7 @@ impl Engine {
             phones: Limiter::new(rate),
             record: None,
             sync: SyncMode::default(),
+            done: 0,
         };
         engine.publish(1.0, 0.0);
         let remote = Remote {
@@ -503,6 +554,8 @@ impl Engine {
             trash: Mutex::new(trash_rx),
             rate: hz,
             state,
+            sent: Default::default(),
+            changed: OnceLock::new(),
         };
         (engine, Arc::new(remote))
     }
@@ -755,9 +808,9 @@ impl Engine {
             let (Some(sound), Some(at)) = (&s.sound, s.at) else {
                 continue;
             };
-            match sound.frames.get(at as usize) {
+            match sound.frame(at as usize) {
                 Some(frame) => {
-                    sum = add(sum, *frame);
+                    sum = add(sum, frame);
                     s.at = Some(at + f64::from(sound.rate) / f64::from(self.rate));
                 }
                 None => s.at = None,
@@ -770,6 +823,7 @@ impl Engine {
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         while let Ok(command) = self.commands.pop() {
             self.command(command);
+            self.done += 1;
         }
         for d in 0..DECKS {
             if self.channels[d].synced {
@@ -897,6 +951,8 @@ impl Engine {
         for (flag, sampler) in s.samples.iter().zip(&self.samplers) {
             flag.set(sampler.at.is_some());
         }
+        // The last one: who sees it can see all of the above.
+        s.done.store(self.done, Release);
     }
 }
 
@@ -910,10 +966,7 @@ mod tests {
     fn track(id: i64, bpm: f64) -> Option<Arc<Track>> {
         Some(Arc::new(Track {
             id,
-            audio: Audio {
-                rate: RATE,
-                frames: vec![[0.25; 2]; 20 * RATE as usize],
-            },
+            audio: Audio::new(RATE, vec![[0.25; 2]; 20 * RATE as usize]),
             grid: Some(Grid { bpm, first: 0.1 }),
             cues: [None; HOT_CUES],
             loops: [None; LOOPS],
@@ -1165,12 +1218,45 @@ mod tests {
     }
 
     #[test]
+    fn it_tells_when_there_is_something_new() {
+        let (mut e, r) = Engine::new(RATE);
+        let calls = Arc::new(AtomicU32::new(0));
+        let count = calls.clone();
+        r.on_change(move || {
+            count.fetch_add(1, Relaxed);
+        });
+        assert!(!r.pending() && !r.state.moving());
+        r.deck(0, C::Load(track(1, 120.0)));
+        r.deck(0, C::PlayPause);
+        assert!(r.pending() && calls.load(Relaxed) == 2);
+        run(&mut e, 0.1);
+        assert!(!r.pending() && r.state.moving());
+        r.deck(0, C::PlayPause);
+        run(&mut e, 0.1);
+        // The meters are still falling.
+        assert!(r.state.moving());
+        run(&mut e, 1.0);
+        assert!(!r.state.moving());
+    }
+
+    #[test]
+    fn a_stopped_deck_rests_and_comes_back() {
+        let (mut e, r) = Engine::new(RATE);
+        r.deck(0, C::Load(track(1, 120.0)));
+        for _ in 0..2 {
+            assert_eq!(run(&mut e, 1.0)[0], 0.0);
+            r.deck(0, C::PlayPause);
+            assert!((run(&mut e, 1.0)[0] - 0.25).abs() < 0.01);
+            r.deck(0, C::PlayPause);
+            run(&mut e, 1.0);
+            assert!(e.channels[0].quiet > RING);
+        }
+    }
+
+    #[test]
     fn samples_play_once() {
         let (mut e, r) = Engine::new(RATE);
-        let sound = Audio {
-            rate: RATE,
-            frames: vec![[0.5; 2]; 4410],
-        };
+        let sound = Audio::new(RATE, vec![[0.5; 2]; 4410]);
         r.send(Command::LoadSample(4, Some(Arc::new(sound))));
         r.send(Command::PlaySample(4));
         assert_eq!(run(&mut e, 0.05)[0], 0.5);

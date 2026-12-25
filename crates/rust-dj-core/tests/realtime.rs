@@ -31,10 +31,7 @@ static ALLOCATOR: Counting = Counting;
 fn track(id: i64) -> Option<Arc<Track>> {
     Some(Arc::new(Track {
         id,
-        audio: Audio {
-            rate: 48_000,
-            frames: vec![[0.1; 2]; 96_000],
-        },
+        audio: Audio::new(48_000, vec![[0.1; 2]; 96_000]),
         grid: Some(Grid { bpm: 128.0, first: 0.0 }),
         cues: [None; HOT_CUES],
         loops: Default::default(),
@@ -80,10 +77,7 @@ fn callback_does_not_allocate() {
             remote.deck(deck, C::Touch(true));
             remote.deck(deck, C::Scratch(0.1));
         }
-        let sound = Audio {
-            rate: 44_100,
-            frames: vec![[0.1; 2]; 100],
-        };
+        let sound = Audio::new(44_100, vec![[0.1; 2]; 100]);
         remote.send(Command::LoadSample(0, Some(Arc::new(sound))));
         remote.send(Command::PlaySample(0));
         remote.send(Command::Crossfade(Crossfade::default()));

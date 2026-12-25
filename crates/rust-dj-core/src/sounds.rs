@@ -28,7 +28,7 @@ fn finish(mut frames: Vec<Frame>, peak: f32) -> Audio {
     for x in frames.iter_mut().flatten() {
         *x *= peak / highest;
     }
-    Audio { rate: RATE, frames }
+    Audio::new(RATE, frames)
 }
 
 /// From 0 to 1 and back at the ends, so nothing clicks.
@@ -178,7 +178,7 @@ mod tests {
     /// Crossings of zero per second, which follow the pitch.
     fn pitch(audio: &Audio, from: f32, to: f32) -> f32 {
         let part = &audio.frames[(from * RATE as f32) as usize..(to * RATE as f32) as usize];
-        let ups = part.windows(2).filter(|w| w[0][0] < 0.0 && w[1][0] >= 0.0).count();
+        let ups = part.windows(2).filter(|w| w[0][0] < 0 && w[1][0] >= 0).count();
         ups as f32 / (to - from)
     }
 
@@ -187,9 +187,9 @@ mod tests {
         for (name, make) in SOUNDS {
             let audio = make();
             assert!((1.0..10.0).contains(&audio.seconds()), "{name}");
-            let peak = audio.frames.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()));
+            let peak = audio.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()));
             assert!((0.4..0.9).contains(&peak), "{name}: {peak}");
-            for end in [audio.frames[0], audio.frames[audio.frames.len() - 1]] {
+            for end in [audio.frame(0), audio.iter().last()].map(Option::unwrap) {
                 assert!(end.iter().all(|x| x.abs() < 0.02), "{name}: {end:?}");
             }
         }

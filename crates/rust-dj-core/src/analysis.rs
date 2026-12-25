@@ -18,7 +18,7 @@ pub struct Analysis {
 }
 
 pub fn analyze(audio: &Audio) -> Analysis {
-    let mono: Vec<f32> = audio.frames.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
+    let mono: Vec<f32> = audio.iter().map(|f| (f[0] + f[1]) * 0.5).collect();
     let rate = audio.rate as f32;
     Analysis {
         grid: grid(&mono, rate),
@@ -374,22 +374,20 @@ mod tests {
         let n = (seconds * f64::from(RATE)) as usize;
         let beat = 60.0 / bpm;
         let mut noise = 1u32;
-        let frames = (0..n)
-            .map(|i| {
-                let t = i as f64 / f64::from(RATE);
-                let since = |offset: f64| (t - first - offset).rem_euclid(beat) as f32;
-                let kick = since(0.0);
-                let mut x = (TAU * (50.0 * kick + 8.0 * (1.0 - (-kick * 30.0).exp()))).sin() * (-kick * 12.0).exp();
-                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let hat = since(beat / 2.0);
-                x += (noise as f32 / u32::MAX as f32 - 0.5) * (-hat * 60.0).exp() * 0.3;
-                for f in chord {
-                    x += (TAU * f * t as f32).sin() * 0.08;
-                }
-                [x * 0.6; 2]
-            })
-            .collect();
-        Audio { rate: RATE, frames }
+        let frames = (0..n).map(|i| {
+            let t = i as f64 / f64::from(RATE);
+            let since = |offset: f64| (t - first - offset).rem_euclid(beat) as f32;
+            let kick = since(0.0);
+            let mut x = (TAU * (50.0 * kick + 8.0 * (1.0 - (-kick * 30.0).exp()))).sin() * (-kick * 12.0).exp();
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let hat = since(beat / 2.0);
+            x += (noise as f32 / u32::MAX as f32 - 0.5) * (-hat * 60.0).exp() * 0.3;
+            for f in chord {
+                x += (TAU * f * t as f32).sin() * 0.08;
+            }
+            [x * 0.6; 2]
+        });
+        Audio::new(RATE, frames)
     }
 
     #[test]
@@ -419,10 +417,7 @@ mod tests {
 
     #[test]
     fn silence_has_no_tempo_or_key() {
-        let silence = Audio {
-            rate: RATE,
-            frames: vec![[0.0; 2]; 10 * RATE as usize],
-        };
+        let silence = Audio::new(RATE, vec![[0.0; 2]; 10 * RATE as usize]);
         let a = analyze(&silence);
         assert!(a.grid.is_none() && a.key.is_none());
         assert_eq!(a.wave.len(), 10 * WAVE_RATE);
@@ -455,13 +450,13 @@ mod tests {
 
     #[test]
     fn wave_splits_bands() {
-        let tone = |freq: f32| Audio {
-            rate: RATE,
-            frames: (0..RATE)
-                .map(|i| [(TAU * freq * i as f32 / RATE as f32).sin(); 2])
-                .collect(),
+        let tone = |freq: f32| {
+            Audio::new(
+                RATE,
+                (0..RATE).map(|i| [(TAU * freq * i as f32 / RATE as f32).sin(); 2]),
+            )
         };
-        let column = |freq| wave(&tone(freq).frames.iter().map(|f| f[0]).collect::<Vec<_>>(), 44_100.0)[75];
+        let column = |freq| wave(&tone(freq).iter().map(|f| f[0]).collect::<Vec<_>>(), 44_100.0)[75];
         let (bass, treble) = (column(50.0), column(10_000.0));
         assert!(bass[0] > 200 && bass[2] < 30, "{bass:?}");
         assert!(treble[0] < 10 && treble[2] > 200, "{treble:?}");

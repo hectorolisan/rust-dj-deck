@@ -3,8 +3,6 @@
 //! The track is read at the speed of the pitch, away from where it should be, and from time to time it goes back with a
 //! crossfade to the place that sounds most alike (WSOLA). The whole track is in memory, so it adds no delay.
 
-use crate::dsp::Frame;
-
 /// Seconds that it may be away from its place, unless it just went back.
 const DRIFT: f64 = 0.008;
 /// Least time between two crossfades: any faster it sounds like a robot.
@@ -36,7 +34,7 @@ impl Grain {
     }
 
     /// Moves `dt` seconds at the speed of the pitch. `place` is where the track is.
-    pub fn advance(&mut self, dt: f64, rate: f64, place: f64, frames: &[Frame], hz: f64) {
+    pub fn advance(&mut self, dt: f64, rate: f64, place: f64, frames: &[[i16; 2]], hz: f64) {
         self.at += rate * dt;
         self.old += rate * dt;
         self.fade = (self.fade - dt).max(0.0);
@@ -51,11 +49,11 @@ impl Grain {
 }
 
 /// Second around `place` that sounds most like `from`.
-fn alike(frames: &[Frame], hz: f64, from: f64, place: f64) -> f64 {
+fn alike(frames: &[[i16; 2]], hz: f64, from: f64, place: f64) -> f64 {
     let step = ((OVERLAP * hz) as i64 / POINTS as i64).max(1);
     let mono = |i: i64| {
         let frame = usize::try_from(i).ok().and_then(|i| frames.get(i));
-        frame.map_or(0.0, |f| f[0] + f[1])
+        frame.map_or(0.0, |f| f32::from(f[0]) + f32::from(f[1]))
     };
     let (from, center, reach) = (from * hz, (place * hz) as i64, (SEARCH * hz) as i64);
     let start = from as i64;
@@ -94,11 +92,13 @@ mod tests {
     fn it_goes_back_to_the_same_phase() {
         let hz = 44_100.0;
         let wave = |t: f64| (t * 440.0 * std::f64::consts::TAU).sin() as f32;
-        let frames: Vec<Frame> = (0..88_200).map(|i| [wave(f64::from(i) / hz); 2]).collect();
+        let frames: Vec<_> = (0..88_200)
+            .map(|i| [(wave(f64::from(i) / hz) * 30_000.0) as i16; 2])
+            .collect();
         let at = alike(&frames, hz, 1.0131, 1.0);
         assert!((at - 1.0).abs() < SEARCH + 0.001);
         assert!((wave(at) - wave(1.0131)).abs() < 0.05);
         // In silence it goes where it should be.
-        assert!((alike(&[[0.0; 2]; 88_200], hz, 1.0131, 1.0) - 1.0).abs() < 1e-4);
+        assert!((alike(&[[0; 2]; 88_200], hz, 1.0131, 1.0) - 1.0).abs() < 1e-4);
     }
 }

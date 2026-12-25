@@ -4,12 +4,13 @@ use crate::i18n::t;
 use crate::settings::Shown;
 use crate::theme::{self, Palette};
 use crate::wave::{self, CUE_COLORS};
+use crate::wave_gl::Wave;
 use crate::widgets::{self, Pad};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Popup, PopupCloseBehavior, Rect, RichText, Sense, pos2, vec2,
 };
 use rust_dj_core::FX_NAMES;
-use rust_dj_core::analysis::{Column, Key, tap_bpm};
+use rust_dj_core::analysis::{Key, tap_bpm};
 use rust_dj_core::controller::{Bank, FAR, JUMPS, PAD_STEMS, PadMode, Panel, next_target};
 use rust_dj_core::deck::{Bounds, Curve, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_GRID, MIN_GRID, Motor, STEMS};
 use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
@@ -55,8 +56,8 @@ pub struct Loaded {
     pub title: String,
     pub artist: String,
     pub key: Option<Key>,
-    pub wave: Vec<Column>,
-    pub overview: Vec<Column>,
+    pub wave: Wave,
+    pub overview: Wave,
     pub video: Option<PathBuf>,
     marks: Marks,
     /// Cues seen in the last frame, not saved yet.
@@ -73,8 +74,8 @@ impl Loaded {
             title: row.title,
             artist: row.artist,
             key: row.key,
-            overview: wave::overview(&wave),
-            wave,
+            overview: Wave::new(wave::overview(&wave)),
+            wave: Wave::new(wave),
             marks: Marks {
                 cues: library.cues(id)?,
                 loops: library.loops(id)?,
@@ -99,6 +100,8 @@ pub struct DeckView {
     revision: u64,
     /// The engine moves in blocks of audio: this one moves with the screen.
     position: f64,
+    /// The position changed in the last frame.
+    moved: bool,
     drawn: Option<Instant>,
     taps: Vec<f64>,
     tapped: Option<Instant>,
@@ -133,7 +136,9 @@ impl DeckView {
             .replace(Instant::now())
             .map_or(0.0, |d| d.elapsed().as_secs_f64());
         let speed = if state.playing.get() { state.tempo.get() } else { 0.0 };
-        self.position = follow(self.position, state.position.get(), speed, dt);
+        let before = self.position;
+        self.position = follow(before, state.position.get(), speed, dt);
+        self.moved = (self.position - before).abs() > 1e-5;
 
         let id = state.track();
         if id != self.loaded.as_ref().map(|l| l.id) || (id.is_some() && revision != self.revision) {
@@ -172,6 +177,13 @@ impl DeckView {
             loaded.marks = marks;
         }
         Ok(())
+    }
+
+    /// It is still catching up with the engine.
+    pub fn moving(&self, state: &DeckState) -> bool {
+        self.moved
+            || state.track() != self.loaded.as_ref().map(|l| l.id)
+            || self.loaded.as_ref().is_some_and(|l| l.changed.is_some())
     }
 
     /// Hand on the waveform: moves the track or, while it is edited, its grid. Returns whether the library changed.
@@ -327,7 +339,7 @@ impl DeckView {
         Popup::menu(&bpm)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| changed = self.grid_menu(ui, jobs, deck));
-        let overview = self.loaded.as_ref().map_or(&[][..], |l| &l.overview);
+        let overview = self.loaded.as_ref().map(|l| &l.overview);
         if let Some(to) = wave::whole(ui, p, color, overview, state, self.position) {
             send(C::Seek(to));
         }
@@ -916,10 +928,7 @@ mod tests {
         let grid = Grid { bpm: 120.0, first: 0.5 };
         library.set_grid(id, grid).unwrap();
         let (mut engine, remote) = rust_dj_core::engine::Engine::new(8000);
-        let audio = rust_dj_core::deck::Audio {
-            rate: 1000,
-            frames: vec![[0.0; 2]; 60_000],
-        };
+        let audio = rust_dj_core::deck::Audio::new(1000, vec![[0.0; 2]; 60_000]);
         let track = rust_dj_core::deck::Track {
             id,
             audio,

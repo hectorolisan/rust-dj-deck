@@ -10,13 +10,55 @@ pub const HOT_CUES: usize = 4;
 pub const LOOPS: usize = 4;
 pub const STEMS: usize = 4;
 
-/// Decoded sound, stereo.
+/// Decoded sound, stereo. 16 bits: floats take twice the memory and nobody can hear the difference.
 pub struct Audio {
     pub rate: u32,
-    pub frames: Vec<Frame>,
+    pub frames: Vec<[i16; 2]>,
+    /// Of the highest value, a power of two: compressed files go past full scale.
+    top: f32,
 }
 
 impl Audio {
+    pub fn new(rate: u32, frames: impl IntoIterator<Item = Frame>) -> Self {
+        let mut audio = Self {
+            rate,
+            frames: vec![],
+            top: 1.0,
+        };
+        audio.extend(frames);
+        audio
+    }
+
+    pub fn extend(&mut self, frames: impl IntoIterator<Item = Frame>) {
+        let frames = frames.into_iter();
+        self.frames.reserve(frames.size_hint().0);
+        let mut scale = 32_768.0 / self.top;
+        for frame in frames {
+            // The limit is for broken files.
+            while frame.iter().any(|v| v.abs() > self.top) && self.top < 64.0 {
+                self.top *= 2.0;
+                scale /= 2.0;
+                self.frames.iter_mut().flatten().for_each(|v| *v /= 2);
+            }
+            // `round` is a slow call, and there are millions of them.
+            let short = |v: f32| (v * scale + 0.5f32.copysign(v)) as i16;
+            self.frames.push(frame.map(short));
+        }
+    }
+
+    pub fn frame(&self, i: usize) -> Option<Frame> {
+        self.frames.get(i).map(|f| scale(f.map(f32::from), self.unit()))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Frame> {
+        self.frames.iter().map(|f| scale(f.map(f32::from), self.unit()))
+    }
+
+    /// What 1 is worth in `frames`.
+    fn unit(&self) -> f32 {
+        self.top / 32_768.0
+    }
+
     pub fn seconds(&self) -> f64 {
         self.frames.len() as f64 / f64::from(self.rate)
     }
@@ -101,30 +143,14 @@ pub struct Track {
     pub flip_auto: bool,
 }
 
-/// Drums, bass, other and vocals, the order of the Demucs model. 16 bits: four float copies would not fit in memory.
+/// Drums, bass, other and vocals, the order of the Demucs model.
 pub struct Stems {
     pub rate: u32,
     pub parts: [Vec<[i16; 2]>; STEMS],
 }
 
-trait Sound: Copy {
-    fn frame(self) -> Frame;
-}
-
-impl Sound for Frame {
-    fn frame(self) -> Frame {
-        self
-    }
-}
-
-impl Sound for [i16; 2] {
-    fn frame(self) -> Frame {
-        self.map(|v| f32::from(v) / 32_768.0)
-    }
-}
-
 /// Sample at a fractional index, cubic Hermite. Silence outside the sound.
-fn read<T: Sound>(frames: &[T], at: f64) -> Frame {
+fn read(frames: &[[i16; 2]], at: f64) -> Frame {
     let i = at.floor();
     let t = (at - i) as f32;
     let i = i as i64;
@@ -132,7 +158,7 @@ fn read<T: Sound>(frames: &[T], at: f64) -> Frame {
         usize::try_from(i + k)
             .ok()
             .and_then(|k| frames.get(k))
-            .map_or([0.0; 2], |f| f.frame())
+            .map_or([0.0; 2], |f| f.map(f32::from))
     };
     let (a, b, c, d) = (get(-1), get(0), get(1), get(2));
     std::array::from_fn(|ch| {
@@ -763,6 +789,10 @@ impl Deck {
                 }
             } else {
                 self.speed += (target - self.speed) * dt / SPIN;
+                // It would get closer and closer for ever, and tiny numbers are very slow.
+                if target == 0.0 && self.speed.abs() < 1e-6 {
+                    self.speed = 0.0;
+                }
             }
             self.bend -= self.bend * dt / BEND_FADE;
         }
@@ -797,12 +827,14 @@ impl Deck {
             return (SILENCE, SILENCE);
         };
         let Some(stems) = &self.stems else {
-            return (read(&track.audio.frames, pos * f64::from(track.audio.rate)), SILENCE);
+            let audio = &track.audio;
+            let frame = read(&audio.frames, pos * f64::from(audio.rate));
+            return (scale(frame, audio.unit()), SILENCE);
         };
         let at = pos * f64::from(stems.rate);
         let mut sum = (SILENCE, SILENCE);
         for (i, part) in stems.parts.iter().enumerate() {
-            let gain = self.stem_level[i].value();
+            let gain = self.stem_level[i].value() / 32_768.0;
             if gain == 0.0 {
                 continue;
             }
@@ -816,6 +848,11 @@ impl Deck {
         sum
     }
 
+    /// Stopped, with nothing that could move it.
+    fn still(&self) -> bool {
+        !self.playing && self.speed == 0.0 && self.hand.is_none() && self.slice.is_none()
+    }
+
     /// Next frame, split as in `sound`.
     pub fn run(&mut self, target: Option<usize>) -> (Frame, Frame) {
         if self.track.is_none() {
@@ -824,6 +861,11 @@ impl Deck {
         for (i, level) in self.stem_level.iter_mut().enumerate() {
             level.target = if self.muted[i] { 0.0 } else { 1.0 };
             level.next();
+        }
+        if self.still() {
+            self.fade.1 = 0.0;
+            self.grain = None;
+            return ([0.0; 2], [0.0; 2]);
         }
         self.advance();
         // A record that hardly moves is silent, instead of holding a constant value.
@@ -856,10 +898,7 @@ mod tests {
         let mut deck = Deck::new(RATE as f32);
         deck.load(Some(Arc::new(Track {
             id: 1,
-            audio: Audio {
-                rate: RATE,
-                frames: vec![[0.5; 2]; seconds * RATE as usize],
-            },
+            audio: Audio::new(RATE, vec![[0.5; 2]; seconds * RATE as usize]),
             grid: Some(Grid { bpm: 120.0, first: 0.0 }),
             cues: [None; HOT_CUES],
             loops: [None; LOOPS],
@@ -875,16 +914,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn audio_keeps_what_goes_past_full_scale() {
+        let sound = [[0.5, -1.0], [0.25, 1.0], [-1.5, 3.9], [f32::NAN, 0.1]];
+        let audio = Audio::new(RATE, sound);
+        for (kept, wanted) in audio.iter().zip(sound).take(3) {
+            assert!(
+                (0..2).all(|ch| (kept[ch] - wanted[ch]).abs() < 2e-4),
+                "{kept:?} {wanted:?}"
+            );
+        }
+        assert_eq!(audio.frame(3).unwrap()[0], 0.0);
+        assert_eq!(audio.frame(4), None);
+        // What fits stays as it is in the file.
+        assert_eq!(Audio::new(RATE, [[-1.0, 0.5]]).frames, [[-32_768, 16_384]]);
+    }
+
     /// A tone of 440 Hz, and the one that comes out of it.
     fn tone(change: impl FnOnce(&mut Deck)) -> (f64, f32) {
         let mut d = deck(20);
         let track = Track {
-            audio: Audio {
-                rate: RATE,
-                frames: (0..20 * RATE)
-                    .map(|i| [(f64::from(i) * 440.0 / f64::from(RATE) * std::f64::consts::TAU).sin() as f32; 2])
-                    .collect(),
-            },
+            audio: Audio::new(
+                RATE,
+                (0..20 * RATE)
+                    .map(|i| [(f64::from(i) * 440.0 / f64::from(RATE) * std::f64::consts::TAU).sin() as f32; 2]),
+            ),
             id: 2,
             grid: None,
             cues: [None; HOT_CUES],

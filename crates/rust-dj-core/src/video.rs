@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::Thread;
 use std::time::Duration;
 
 pub const EXTENSIONS: [&str; 5] = ["mp4", "mkv", "mov", "webm", "avi"];
@@ -68,22 +69,23 @@ pub fn sound(path: &Path, longest: usize) -> Result<Audio> {
     let rate = RATE.to_string();
     let format = ["-vn", "-ac", "2", "-ar", &rate, "-f", "f32le"];
     let (mut child, mut out) = spawn(&[], path, &format).map_err(|_| "ffmpeg is needed to open videos")?;
-    let mut frames = vec![];
+    let mut audio = Audio::new(RATE, []);
     let mut bytes = [0; 8];
     let most = longest * RATE as usize;
-    while frames.len() <= most && out.read_exact(&mut bytes).is_ok() {
+    while audio.frames.len() <= most && out.read_exact(&mut bytes).is_ok() {
         let [a, b, c, d, e, f, g, h] = bytes;
-        frames.push([f32::from_le_bytes([a, b, c, d]), f32::from_le_bytes([e, f, g, h])]);
+        audio.extend([[f32::from_le_bytes([a, b, c, d]), f32::from_le_bytes([e, f, g, h])]]);
     }
     let _ = child.kill();
     child.wait()?;
-    if frames.len() > most {
+    if audio.frames.len() > most {
         return Err("track too long".into());
     }
-    if frames.is_empty() {
+    if audio.frames.is_empty() {
         return Err("no sound".into());
     }
-    Ok(Audio { rate: RATE, frames })
+    audio.frames.shrink_to_fit();
+    Ok(audio)
 }
 
 /// Reads the pictures of a file in order from a second.
@@ -143,13 +145,16 @@ struct Shared {
     closed: AtomicBool,
 }
 
-fn run(shared: &Shared) {
+/// Without a new position there is nothing to do.
+const REST: Duration = Duration::from_secs(1);
+
+fn run(shared: &Shared, wake: impl Fn()) {
     let mut reader: Option<Reader> = None;
     while !shared.closed.load(Relaxed) {
         let want = shared.want.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let Some((path, at)) = want else {
             reader = None;
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::park_timeout(REST);
             continue;
         };
         // shortcut: a jump starts ffmpeg again and holds the last picture meanwhile, keep the pictures of short loops if it shows.
@@ -158,33 +163,37 @@ fn run(shared: &Shared) {
         }
         let next = reader.as_mut().filter(|r| r.source.is_some() && r.at <= at);
         let Some(next) = next else {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::park_timeout(REST);
             continue;
         };
         let picture = next.read();
         // The late ones are skipped.
         if picture.is_some() && next.at > at - 1.0 / FPS {
             *shared.picture.lock().unwrap_or_else(PoisonError::into_inner) = picture;
+            wake();
         }
     }
 }
 
 /// Follows the position of a deck in its own thread.
-pub struct Player(Arc<Shared>);
-
-impl Default for Player {
-    fn default() -> Self {
-        let shared = Arc::new(Shared::default());
-        let theirs = shared.clone();
-        std::thread::spawn(move || run(&theirs));
-        Self(shared)
-    }
-}
+pub struct Player(Arc<Shared>, Thread);
 
 impl Player {
+    /// `wake` is called when there is a new picture.
+    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        let shared = Arc::new(Shared::default());
+        let theirs = shared.clone();
+        let thread = std::thread::spawn(move || run(&theirs, wake));
+        Self(shared, thread.thread().clone())
+    }
+
     pub fn follow(&self, video: Option<(&Path, f64)>) {
         let video = video.map(|(path, at)| (path.to_owned(), at));
-        *self.0.want.lock().unwrap_or_else(PoisonError::into_inner) = video;
+        let mut want = self.0.want.lock().unwrap_or_else(PoisonError::into_inner);
+        if *want != video {
+            *want = video;
+            self.1.unpark();
+        }
     }
 
     /// RGB pixels, when there is a new picture.
@@ -196,6 +205,7 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         self.0.closed.store(true, Relaxed);
+        self.1.unpark();
     }
 }
 
@@ -250,7 +260,7 @@ mod tests {
         let audio = sound(&path, 60).unwrap();
         assert!((audio.frames.len() as f64 / f64::from(RATE) - 4.0).abs() < 0.1);
         assert!(sound(&path, 1).is_err());
-        let player = Player::default();
+        let player = Player::new(|| ());
         for (at, channel) in [(0.5, 0), (3.0, 2), (1.0, 0)] {
             player.follow(Some((&path, at)));
             let start = Instant::now();

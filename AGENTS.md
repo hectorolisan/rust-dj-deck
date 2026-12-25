@@ -32,8 +32,11 @@ commands through `Remote` and read the same state, so neither talks to the other
 - `engine.rs`: `Engine::process` runs in the audio callback. It must not allocate, lock or free (`tests/realtime.rs` counts
   allocations; add new commands there). `Remote::send` pushes `Command`s to an `rtrb` queue; what the engine drops goes back through
   a trash queue that `Remote::collect` empties from the UI. State is published once per block in atomics (`State`, `DeckState`). Knobs go from
-  0 to 1 with 0.5 neutral.
-- `deck.rs`: position in seconds, resampled as it plays; pitch follows speed unless there is a key lock or shift (`stretch.rs`, WSOLA over the track in memory). `Motor` is the vinyl brake and spin-up: a
+  0 to 1 with 0.5 neutral. What is silent rests: a stopped deck and the effects do no work once their tails are gone, because the filters are very
+  slow with numbers close to 0.
+- The interface only draws when something moves (`State::moving`), a command is on its way (`Remote::pending`) or someone calls `Remote::wake`: `send`,
+  the controller, the jobs and the video do. Otherwise `logic` runs twice per second, so what changes by itself on screen needs one of those.
+- `deck.rs`: `Audio` is a track in memory, in 16 bits and lowered if it goes past full scale. Position in seconds, resampled as it plays; pitch follows speed unless there is a key lock or shift (`stretch.rs`, WSOLA over the track in memory). `Motor` is the vinyl brake and spin-up: a
   per-sample ramp (`Ramp`) over the speed. Jumps crossfade. Stems replace the track sample by sample, in the order drums, bass, melody, vocals.
 - `output.rs`: the default device of the system unless one is chosen. The engine lives in `Arc<Mutex>` and survives a change of
   device; `lost()` is true when the stream dies or the system default changes, and the app calls `switch`. Exactly 4 channels means headphones on 3-4
@@ -57,7 +60,7 @@ commands through `Remote` and read the same state, so neither talks to the other
 - `sounds.rs`: the default sounds of the sampler, synthesized. A pad gets its own only while its `sample.N` setting was never saved: an empty one means that the user
   removed it.
 - UI: `app.rs` owns everything and runs `logic` (events, output, keyboard) before drawing. `deck_view.rs`, `mixer_view.rs`, `library_view.rs` and `wave.rs` draw the
-  parts, `widgets.rs` has the painted controls, `i18n.rs` has `t(english, spanish)`: every visible text goes through it, except what is printed on the board. `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
+  parts, `wave_gl.rs` has the shader of the waveforms (`wave.rs` draws them as shapes where it cannot run), `widgets.rs` has the painted controls, `i18n.rs` has `t(english, spanish)`: every visible text goes through it, except what is printed on the board. `files.rs` shows a track in the file manager or sends it to the trash. Always read colors from `theme::palette`, never hardcode them.
 
 ## Conventions
 

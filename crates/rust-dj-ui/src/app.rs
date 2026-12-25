@@ -8,7 +8,7 @@ use crate::theme::Palette;
 use crate::video_view::VideoView;
 use crate::wave::{self, View};
 use crate::widgets::{self, Icon, card};
-use crate::{credit, files, settings, theme};
+use crate::{credit, files, settings, theme, wave_gl};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Bank, Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::deck::FlipMode;
@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 const TOAST: Duration = Duration::from_secs(5);
 /// Between attempts to get the sound back.
 const RETRY: Duration = Duration::from_secs(2);
+/// Without anything moving, how often it looks for what changes by itself: messages, the clock of a recording...
+const IDLE: Duration = Duration::from_millis(500);
 
 pub struct App {
     settings_open: bool,
@@ -118,6 +120,9 @@ fn stem_of(path: &str) -> String {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> rust_dj_core::Result<Self> {
         theme::install(&cc.egui_ctx);
+        if let Some(Err(e)) = cc.gl.as_deref().map(wave_gl::install) {
+            eprintln!("waveforms without the graphics card: {e}");
+        }
         let data = data_dir();
         let library = Arc::new(Library::open(&data.join("library.db"))?);
         cc.egui_ctx.set_theme(theme::preference(&library.setting("theme")));
@@ -157,7 +162,8 @@ impl App {
         }
         let (tx, events) = channel();
         let ctx = cc.egui_ctx.clone();
-        let controller = Controller::start(remote.clone(), panel.clone(), tx, move || ctx.request_repaint());
+        remote.on_change(move || ctx.request_repaint());
+        let controller = Controller::start(remote.clone(), panel.clone(), tx);
         let jobs = Jobs::new(library.clone(), remote.clone(), &data);
         jobs.stems_on_load
             .store(library.setting("stems_on_load") == "true", Relaxed);
@@ -670,7 +676,7 @@ impl App {
         view.editing &= state.grid().is_some();
         let scroll = wave::Scroll {
             color: deck_view::deck_color(p, d),
-            wave: view.loaded.as_ref().map_or(&[][..], |l| &l.wave),
+            wave: view.loaded.as_ref().map(|l| &l.wave),
             deck: state,
             position: view.position(),
             editing: view.editing,
@@ -783,6 +789,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Before reading the state: what comes later is for the next frame.
+        let pending = self.remote.pending() && !self.output.lost();
         while let Ok(event) = self.events.try_recv() {
             self.event(event);
         }
@@ -822,11 +830,13 @@ impl eframe::App for App {
         self.check(refreshed);
         self.remote.collect();
         let state = &self.remote.state;
-        if state.decks.iter().any(|d| d.playing.get() || d.braking.get()) {
+        let moving = state.moving() || self.decks.iter().zip(&state.decks).any(|(view, d)| view.moving(d));
+        // Hidden, there is nothing to draw.
+        let hidden = ctx.input(|i| i.viewport().visible()) == Some(false);
+        if (moving || pending) && !hidden {
             ctx.request_repaint();
         } else {
-            // The board moves controls without telling the interface.
-            ctx.request_repaint_after(Duration::from_millis(33));
+            ctx.request_repaint_after(IDLE);
         }
     }
 

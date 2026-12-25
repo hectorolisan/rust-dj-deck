@@ -47,10 +47,10 @@ pub fn decode(path: &Path) -> Result<Audio> {
         .and_then(|p| p.audio())
         .ok_or("unknown codec")?;
     let mut decoder = symphonia::default::get_codecs().make_audio_decoder(params, &Default::default())?;
-    let mut audio = Audio {
-        rate: 0,
-        frames: Vec::with_capacity(track.num_frames.unwrap_or(0).min(20 * 60 * 48_000) as usize),
-    };
+    let mut audio = Audio::new(0, []);
+    audio
+        .frames
+        .reserve_exact(track.num_frames.unwrap_or(0).min(20 * 60 * 48_000) as usize);
     let mut samples: Vec<f32> = Vec::new();
     loop {
         let packet = match format.next_packet() {
@@ -76,7 +76,7 @@ pub fn decode(path: &Path) -> Result<Audio> {
         buffer.copy_to_vec_interleaved(&mut samples);
         let frames = samples.chunks_exact(channels);
         // Mono goes to both sides, surround keeps the front pair.
-        audio.frames.extend(frames.map(|f| [f[0], f[1.min(channels - 1)]]));
+        audio.extend(frames.map(|f| [f[0], f[1.min(channels - 1)]]));
         if audio.frames.len() > MAX_SECONDS * audio.rate as usize {
             return Err("track too long".into());
         }
@@ -84,6 +84,7 @@ pub fn decode(path: &Path) -> Result<Audio> {
     if audio.frames.is_empty() || audio.rate == 0 {
         return Err("no sound".into());
     }
+    audio.frames.shrink_to_fit();
     Ok(audio)
 }
 
@@ -150,7 +151,7 @@ mod tests {
         let tags = tags(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((audio.rate, audio.frames.len()), (48_000, 5000));
-        assert_eq!((audio.frames[4000][0] * 32_768.0).round(), 12_000.0);
+        assert_eq!(audio.frames, frames);
         assert_eq!(tags.title, path.file_stem().unwrap().to_str().unwrap());
     }
 

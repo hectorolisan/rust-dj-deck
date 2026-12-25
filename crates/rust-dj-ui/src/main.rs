@@ -12,6 +12,7 @@ mod settings;
 mod theme;
 mod video_view;
 mod wave;
+mod wave_gl;
 mod widgets;
 
 use eframe::egui;

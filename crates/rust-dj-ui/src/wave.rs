@@ -2,6 +2,7 @@
 
 use crate::i18n::t;
 use crate::theme::Palette;
+use crate::wave_gl::{self, Look, Wave};
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use rust_dj_core::analysis::{Column, WAVE_RATE};
 use rust_dj_core::deck::{HOT_CUES, LOOPS};
@@ -129,6 +130,7 @@ pub fn view_menu(ui: &egui::Ui, p: &Palette, waveform: Rect, shown: [bool; 4], v
     });
 }
 
+/// The shader of the waveforms knows them by their number.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shape {
     Across,
@@ -196,6 +198,35 @@ impl Strip {
     }
 }
 
+/// Draws `count` columns of a waveform from `first` on.
+fn columns(painter: &egui::Painter, strip: &Strip, wave: &Wave, first: f64, count: f64, colors: [Color32; 3]) {
+    let look = Look {
+        from: first,
+        count,
+        colors,
+        shape: strip.shape as i32,
+    };
+    if let Some(shape) = wave_gl::shape(strip.rect, wave, look) {
+        painter.add(shape);
+        return;
+    }
+    let mut mesh = Mesh::default();
+    let all = &wave.columns;
+    let length = strip.length();
+    let index = |px: usize| (first + px as f64 * count / f64::from(length)).floor() as i64;
+    for px in 0..length as usize {
+        let (from, to) = (index(px), index(px + 1));
+        if from < 0 || from as usize >= all.len() {
+            continue;
+        }
+        let to = (to.max(from + 1) as usize).min(all.len());
+        bar(&mut mesh, colors, loudest(&all[from as usize..to]), |level| {
+            strip.area(px as f32, px as f32 + 1.0, strip.level(level))
+        });
+    }
+    painter.add(mesh);
+}
+
 /// Seconds on screen on each side of the needle at normal speed.
 pub const REACH: f64 = 4.0;
 const REACHES: std::ops::RangeInclusive<f64> = 1.0..=16.0;
@@ -203,7 +234,7 @@ const REACHES: std::ops::RangeInclusive<f64> = 1.0..=16.0;
 /// What a waveform shows.
 pub struct Scroll<'a> {
     pub color: Color32,
-    pub wave: &'a [Column],
+    pub wave: Option<&'a Wave>,
     pub deck: &'a DeckState,
     pub position: f64,
     pub editing: bool,
@@ -266,20 +297,11 @@ pub fn scrolling(
         let area = strip.area(along(start), along(end), [1.0 - thin, 1.0]);
         painter.rect_filled(area, 1, p.tint("green"));
     }
-    let mut mesh = Mesh::default();
-    let colors = colors(p, s.color);
-    let index = |px: usize| ((left + px as f64 * per_px) * WAVE_RATE as f64) as i64;
-    for px in 0..length as usize {
-        let (from, to) = (index(px), index(px + 1));
-        if from < 0 || from as usize >= s.wave.len() {
-            continue;
-        }
-        let to = (to.max(from + 1) as usize).min(s.wave.len());
-        bar(&mut mesh, colors, loudest(&s.wave[from as usize..to]), |level| {
-            strip.area(px as f32, px as f32 + 1.0, strip.level(level))
-        });
+    if let Some(wave) = s.wave {
+        let rate = WAVE_RATE as f64;
+        let count = per_px * f64::from(length) * rate;
+        columns(&painter, &strip, wave, left * rate, count, colors(p, s.color));
     }
-    painter.add(mesh);
     for (i, name) in CUE_COLORS.iter().enumerate() {
         if let Some(at) = deck.cue(i).map(along) {
             strip.line(&painter, at, Stroke::new(1.5, p.tint(name)));
@@ -325,7 +347,7 @@ pub fn whole(
     ui: &mut egui::Ui,
     p: &Palette,
     color: Color32,
-    overview: &[Column],
+    overview: Option<&Wave>,
     deck: &DeckState,
     position: f64,
 ) -> Option<f64> {
@@ -337,17 +359,11 @@ pub fn whole(
         return None;
     }
     let x_of = |t: f64| rect.left() + (t / seconds) as f32 * rect.width();
-    let mut mesh = Mesh::default();
-    let width = rect.width() / overview.len().max(1) as f32;
-    let colors = colors(p, color);
-    for (i, column) in overview.iter().enumerate() {
-        let x = rect.left() + i as f32 * width;
-        bar(&mut mesh, colors, *column, |level| {
-            let half = level * rect.height() * 0.46;
-            Rect::from_min_max(pos2(x, rect.center().y - half), pos2(x + width, rect.center().y + half))
-        });
+    if let Some(wave) = overview {
+        let shape = Shape::Across;
+        let count = wave.columns.len() as f64;
+        columns(&painter, &Strip { rect, shape }, wave, 0.0, count, colors(p, color));
     }
-    painter.add(mesh);
     // What has been played is dimmed.
     let played = Rect::from_x_y_ranges(rect.left()..=x_of(position), rect.y_range());
     painter.rect_filled(played, 0, p.bg.gamma_multiply(0.6));

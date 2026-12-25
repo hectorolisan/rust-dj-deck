@@ -73,6 +73,7 @@ impl Jobs {
     /// The library changed outside of here.
     pub fn touch(&self) {
         self.revision.fetch_add(1, SeqCst);
+        self.remote.wake();
     }
 
     /// Something is being analyzed.
@@ -82,6 +83,7 @@ impl Jobs {
 
     pub fn fail(&self, what: impl Into<String>) {
         self.errors.lock().unwrap().push(what.into());
+        self.remote.wake();
     }
 
     /// Errors since the last call.
