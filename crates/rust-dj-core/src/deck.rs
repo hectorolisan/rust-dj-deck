@@ -1,6 +1,7 @@
 //! One turntable: transport, loops, hot cues and jog wheel. Positions are seconds of the track.
 
 use crate::dsp::{Frame, Smooth, add, scale};
+use crate::stretch::{Grain, OVERLAP};
 use std::sync::Arc;
 
 /// As many as the pads of the board.
@@ -20,6 +21,9 @@ impl Audio {
         self.frames.len() as f64 / f64::from(self.rate)
     }
 }
+
+/// Semitones that the key can be moved.
+pub const MAX_SHIFT: i32 = 12;
 
 /// Start and end of a loop.
 pub type Bounds = (f64, f64);
@@ -228,6 +232,12 @@ pub struct Deck {
     loop_in: Option<f64>,
     /// Where the hand on the jog wheel wants the record.
     hand: Option<f64>,
+    /// Keeps the pitch when the tempo changes, except under the hand and while the motor stops or starts.
+    pub key_lock: bool,
+    shift: i32,
+    /// What `shift` does to the speed.
+    transpose: f64,
+    grain: Option<Grain>,
     /// Position before the last jump and seconds of crossfade left.
     fade: (f64, f64),
     pub muted: [bool; STEMS],
@@ -259,6 +269,10 @@ impl Deck {
             loop_beats: 4.0,
             loop_in: None,
             hand: None,
+            key_lock: false,
+            shift: 0,
+            transpose: 1.0,
+            grain: None,
             fade: (0.0, 0.0),
             muted: [false; STEMS],
             stem_level: [Smooth::new(1.0, 5.0, out_rate); STEMS],
@@ -282,6 +296,8 @@ impl Deck {
         self.looping = false;
         self.loop_in = None;
         self.hand = None;
+        self.grain = None;
+        self.set_shift(0);
         self.fade.1 = 0.0;
         self.muted = [false; STEMS];
         (std::mem::replace(&mut self.track, track), self.stems.take())
@@ -292,10 +308,46 @@ impl Deck {
     }
 
     pub fn jump(&mut self, to: f64) {
-        self.fade = (self.pos, JUMP);
+        self.fade = (self.grain.take().map_or(self.pos, |g| g.at), JUMP);
         self.pos = to.clamp(0.0, self.seconds());
         if let Some(hand) = &mut self.hand {
             *hand = self.pos;
+        }
+    }
+
+    /// Semitones up or down, without changing the tempo.
+    pub fn set_shift(&mut self, semitones: i32) {
+        self.shift = semitones.clamp(-MAX_SHIFT, MAX_SHIFT);
+        self.transpose = (f64::from(self.shift) / 12.0).exp2();
+    }
+
+    pub fn shift(&self) -> i32 {
+        self.shift
+    }
+
+    /// Reads the track apart from its position when the pitch does not go with the speed.
+    fn tune(&mut self) {
+        let free = self.playing && self.hand.is_none() && self.ramp.is_none();
+        let wanted = self.key_lock || self.shift != 0;
+        let Some(track) = self.track.as_ref().filter(|_| free && wanted) else {
+            if let Some(grain) = self.grain.take() {
+                self.fade = (grain.at, JUMP);
+            }
+            return;
+        };
+        let rate = if self.key_lock { 1.0 } else { self.tempo } * self.transpose;
+        if self.grain.is_none() && (rate - self.speed).abs() > 1e-5 {
+            self.grain = Some(Grain::new(self.pos));
+        }
+        if let Some(grain) = &mut self.grain {
+            let audio = &track.audio;
+            grain.advance(
+                1.0 / self.out_rate,
+                rate,
+                self.pos,
+                &audio.frames,
+                f64::from(audio.rate),
+            );
         }
     }
 
@@ -665,7 +717,14 @@ impl Deck {
         self.advance();
         // A record that hardly moves is silent, instead of holding a constant value.
         let gain = (self.speed.abs() * 20.0).min(1.0) as f32;
-        let (mut wet, mut dry) = self.sound(self.pos, target);
+        self.tune();
+        let (mut wet, mut dry) = self.sound(self.grain.map_or(self.pos, |g| g.at), target);
+        if let Some(grain) = self.grain.filter(|g| g.fade > 0.0) {
+            let old = self.sound(grain.old, target);
+            let t = (grain.fade / OVERLAP) as f32;
+            wet = add(scale(wet, 1.0 - t), scale(old.0, t));
+            dry = add(scale(dry, 1.0 - t), scale(old.1, t));
+        }
         if self.fade.1 > 0.0 {
             let old = self.sound(self.fade.0, target);
             let t = (self.fade.1 / JUMP) as f32;
@@ -701,6 +760,66 @@ mod tests {
         for _ in 0..(seconds * f64::from(RATE)) as usize {
             deck.run(None);
         }
+    }
+
+    /// A tone of 440 Hz, and the one that comes out of it.
+    fn tone(change: impl FnOnce(&mut Deck)) -> (f64, f32) {
+        let mut d = deck(20);
+        let track = Track {
+            audio: Audio {
+                rate: RATE,
+                frames: (0..20 * RATE)
+                    .map(|i| [(f64::from(i) * 440.0 / f64::from(RATE) * std::f64::consts::TAU).sin() as f32; 2])
+                    .collect(),
+            },
+            id: 2,
+            grid: None,
+            cues: [None; HOT_CUES],
+            loops: [None; LOOPS],
+        };
+        d.load(Some(Arc::new(track)));
+        d.play_pause();
+        change(&mut d);
+        run(&mut d, 0.2);
+        let (mut last, mut crossings, mut step) = (d.run(None).0[0], 0, 0.0f32);
+        for _ in 0..4 * RATE {
+            let x = d.run(None).0[0];
+            crossings += i32::from(last < 0.0 && x >= 0.0);
+            step = step.max((x - last).abs());
+            last = x;
+        }
+        (f64::from(crossings) / 4.0, step)
+    }
+
+    #[test]
+    fn key_lock_keeps_the_pitch() {
+        let near = |(hz, step): (f64, f32), wanted: f64| {
+            assert!((hz - wanted).abs() < 2.0, "{hz} instead of {wanted}");
+            // No clicks: a tone never moves faster than its own slope.
+            let slope = wanted * std::f64::consts::TAU / f64::from(RATE);
+            assert!(f64::from(step) < slope * 1.3, "{step} over {slope}");
+        };
+        near(tone(|d| d.tempo = 1.08), 475.2);
+        for tempo in [0.5, 0.92, 1.0, 1.03, 1.5] {
+            let locked = |d: &mut Deck| {
+                d.tempo = tempo;
+                d.key_lock = true;
+            };
+            near(tone(locked), 440.0);
+        }
+        near(tone(|d| d.set_shift(3)), 440.0 * 0.25f64.exp2());
+        // The tempo does not change.
+        let mut d = deck(20);
+        d.play_pause();
+        d.set_shift(-5);
+        run(&mut d, 5.0);
+        assert!((d.pos - 5.0).abs() < 0.03);
+        let away = d.grain.unwrap().at - d.pos;
+        assert!(away.abs() < 0.03, "{away}");
+        // The hand scratches the record as it is.
+        d.touch(true);
+        run(&mut d, 0.01);
+        assert!(d.grain.is_none());
     }
 
     #[test]

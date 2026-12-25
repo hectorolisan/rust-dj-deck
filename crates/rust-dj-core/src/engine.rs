@@ -4,7 +4,7 @@
 use crate::deck::{Audio, Bounds, Curve, Deck, Grid, HOT_CUES, LOOPS, MAX_MOTOR, Motor, STEMS, Stems, Track};
 use crate::dsp::{Eq, FX, Filter, Frame, Fx, Limiter, Smooth, add, scale};
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 pub const DECKS: usize = 2;
@@ -35,6 +35,9 @@ pub enum DeckCommand {
     ClearLoop(usize),
     /// Beats that cues, loops and jumps are rounded to, 0 for off.
     Quantize(f64),
+    KeyLock(bool),
+    /// Semitones.
+    KeyShift(i32),
     ToggleLoop,
     /// Changes the size of the loop by a factor.
     ScaleLoop(f64),
@@ -144,6 +147,8 @@ pub struct DeckState {
     /// Beats, 0 when it is off.
     pub quantize: F64,
     slice: AtomicU32,
+    pub key_lock: Flag,
+    key_shift: AtomicI32,
     pub looping: Flag,
     pub loop_beats: F64,
     loop_start: F64,
@@ -192,6 +197,11 @@ impl DeckState {
     pub fn saved_loop(&self, slot: usize) -> Option<Bounds> {
         let (start, end) = &self.loops[slot];
         some(start.get()).map(|start| (start, end.get()))
+    }
+
+    /// Semitones that the key was moved.
+    pub fn key_shift(&self) -> i32 {
+        self.key_shift.load(Relaxed)
     }
 
     /// Slot of the slicer that is held.
@@ -605,6 +615,8 @@ impl Engine {
             C::Slice(slot, beats, down) => ch.deck.slice(slot, beats, down),
             C::SavedLoop(slot) => ch.deck.saved_loop(slot),
             C::ClearLoop(slot) => ch.deck.loops[slot] = None,
+            C::KeyLock(on) => ch.deck.key_lock = on,
+            C::KeyShift(semitones) => ch.deck.set_shift(semitones),
             C::Quantize(beats) => ch.deck.quantize = beats.clamp(0.0, 4.0),
             C::ToggleLoop => ch.deck.toggle_loop(),
             C::ScaleLoop(factor) => ch.deck.scale_loop(factor),
@@ -787,6 +799,8 @@ impl Engine {
                 start.set(a);
             }
             s.quantize.set(deck.quantize);
+            s.key_lock.set(deck.key_lock);
+            s.key_shift.store(deck.shift(), Relaxed);
             s.slice.store(deck.slicing().map_or(0, |i| i as u32 + 1), Relaxed);
             s.looping.set(deck.looping);
             s.loop_beats.set(deck.loop_beats);

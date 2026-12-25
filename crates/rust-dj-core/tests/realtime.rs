@@ -88,6 +88,8 @@ fn callback_does_not_allocate() {
         remote.send(Command::SyncMode(SyncMode::Smart));
         for d in 0..2 {
             remote.deck(d, C::Quantize(1.0));
+            remote.deck(d, C::KeyLock(true));
+            remote.deck(d, C::KeyShift(2));
             remote.deck(d, C::BeatJump(4.0));
             remote.deck(d, C::SavedLoop(1));
             remote.deck(d, C::Slice(2, 0.5, true));

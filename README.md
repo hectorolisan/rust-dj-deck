@@ -30,7 +30,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, beat jump, slicer, quantize, scratch and pitch bend |
+| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, beat jump, slicer, quantize, key lock and shift, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
 | Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
@@ -53,6 +53,9 @@ only the tempo, and **Smart** stays on the beat of the other deck through its fa
 
 The button in the corner of the waveforms chooses how to see them: **Horizontal**, **Stacked** (joined by the middle, to compare the
 beats), **Extended** (higher, with a smaller library) or **Vertical** (at both sides of the mixer). The mouse wheel zooms them.
+
+**KEY**, under the tempo fader, locks the key: the tempo no longer changes the pitch, except while you scratch or brake. Right click moves the
+key by semitones, or to one that mixes with the other deck.
 
 **Q** (quantize) rounds cues and loops to the beat, and keeps the rhythm when it jumps to them. Right click chooses how much.
 
