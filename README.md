@@ -61,7 +61,7 @@ right click → *Locate file* for one. They keep their cues, loops, stems and pl
 A track counts as played after 20 seconds on air. The stars are kept in the library, not in the file.
 
 The button in the corner of the waveforms chooses how to see them: **Horizontal**, **Stacked** (joined by the middle, to compare the
-beats), **Extended** (higher, with a smaller library) or **Vertical** (at both sides of the mixer). The mouse wheel zooms them.
+beats), **Extended** (higher, with a smaller library) or **Vertical** (at both sides of the mixer). The mouse wheel zooms them. The numbers count the bars of the track.
 
 **KEY**, under the tempo fader, locks the key: the tempo no longer changes the pitch, except while you scratch or brake. Right click moves the
 key by semitones, or to one that mixes with the other deck.
