@@ -39,7 +39,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | Recording | Saves the mix to a 24-bit WAV, in `Rust DJ Deck` inside your music folder or wherever you choose |
 | Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
 | Languages | English and Spanish, in the settings |
-| Assistant | Shows only the tracks that match the one playing in key and tempo, and the half and the double of the BPM of each deck |
+| Assistant | Shows only the tracks that match the one playing in key and tempo, with its same key in green and the ones next to it on the Camelot wheel in yellow, and the half and the double of the BPM of each deck |
 
 Each track is analyzed once. Stems are made when you press any of their pads, or when a track loads if you turn it on in the settings: the first time it downloads the model (166 MB,
 MIT), and a track takes about a third of its length on a recent laptop and around 5 GB of memory while it works. They are

@@ -82,6 +82,15 @@ fn reaches(ours: f64, theirs: f64, range: f64) -> bool {
         .any(|m| (theirs / (ours * m) - 1.0).abs() <= range)
 }
 
+/// Same key, or next to it on the Camelot wheel.
+fn mix_color(playing: Key, other: Key) -> Option<&'static str> {
+    if playing == other {
+        Some("green")
+    } else {
+        playing.mixes_with(other).then_some("yellow")
+    }
+}
+
 fn goes_with(row: &Row, playing: Playing, range: f64) -> bool {
     let key = playing.key.zip(row.key).is_some_and(|(a, b)| a.mixes_with(b));
     let tempo = playing
@@ -346,7 +355,7 @@ impl LibraryView {
                     egui::Color32::TRANSPARENT
                 };
                 ui.painter().rect_filled(rect, 6, fill);
-                let mixes = playing.key.zip(row.key).is_some_and(|(a, b)| a.mixes_with(b));
+                let mixes = playing.key.zip(row.key).and_then(|(a, b)| mix_color(a, b));
                 let broken = row.seconds == Some(0.0);
                 let cells = [
                     row.title.clone(),
@@ -365,7 +374,7 @@ impl LibraryView {
                     let color = match n {
                         _ if broken => p.muted.gamma_multiply(0.6),
                         0 => p.fg,
-                        3 if mixes => p.tint("green"),
+                        3 => mixes.map_or(p.muted, |c| p.tint(c)),
                         _ => p.muted,
                     };
                     ui.painter_at(area).text(
@@ -553,6 +562,20 @@ mod tests {
         assert_eq!(ids(&v), [3, 1]);
         v.assist(None);
         assert_eq!(v.shown.len(), 4);
+    }
+
+    #[test]
+    fn keys_are_colored_like_the_wheel() {
+        let from = Key::new(0).unwrap();
+        let of = |color| {
+            let keys = (0..24).filter_map(Key::new).filter(|k| mix_color(from, *k) == color);
+            keys.map(Key::camelot).collect::<Vec<_>>()
+        };
+        assert_eq!(of(Some("green")), ["8B"]);
+        let mut near = of(Some("yellow"));
+        near.sort();
+        assert_eq!(near, ["7B", "8A", "9B"]);
+        assert_eq!(of(None).len(), 20);
     }
 
     #[test]
