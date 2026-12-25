@@ -18,6 +18,8 @@ pub fn show_name() -> &'static str {
 #[cfg(windows)]
 fn command(path: &Path) -> Command {
     use std::os::windows::process::CommandExt;
+    // It takes a path with / for a wrong one and opens another folder: this leaves only \.
+    let path: std::path::PathBuf = path.components().collect();
     let mut command = Command::new("explorer");
     // Explorer only understands quotes around the path, not around the whole argument.
     command.raw_arg(format!("/select,\"{}\"", path.display()));
@@ -71,6 +73,13 @@ mod tests {
         } else {
             assert_eq!(last, "music");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn explorer_gets_no_slashes() {
+        let command = command(Path::new("C:/music/data\\a.mp3"));
+        assert_eq!(command.get_args().last().unwrap(), "/select,\"C:\\music\\data\\a.mp3\"");
     }
 
     #[test]
