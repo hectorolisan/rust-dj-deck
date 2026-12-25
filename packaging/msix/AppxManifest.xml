@@ -6,9 +6,9 @@
   xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap10 rescap">
-  <Identity Name="hectorolisan.RustDJDeck" Publisher="CN=8BD178E6-2D2C-433C-B098-8888DDAFC94F" Version="0.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="hectorolisan.rust-dj-deck" Publisher="CN=8BD178E6-2D2C-433C-B098-8888DDAFC94F" Version="0.0.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Rust DJ Deck</DisplayName>
+    <DisplayName>rust-dj-deck</DisplayName>
     <PublisherDisplayName>hectorolisan</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -24,7 +24,7 @@
   <Applications>
     <Application Id="App" Executable="rust-dj-deck.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
       <uap:VisualElements
-        DisplayName="Rust DJ Deck"
+        DisplayName="rust-dj-deck"
         Description="Two decks, mixer, effects, sampler, stems and library for the Hercules DJControl Inpulse 200 MK2"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
