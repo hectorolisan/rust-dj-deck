@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 static SPANISH: AtomicBool = AtomicBool::new(false);
 
 /// Code and name of each language.
-pub const LANGUAGES: [(&str, &str); 2] = [("en", "English"), ("es", "Español")];
+pub fn languages() -> [(&'static str, &'static str); 2] {
+    [("en", t("English", "Inglés")), ("es", t("Spanish", "Español"))]
+}
 
 /// English for anything unknown.
 pub fn set(code: &str) {
@@ -30,6 +32,7 @@ mod tests {
             set(code);
             assert_eq!(t("Key", "Tono"), text);
         }
+        assert_eq!(languages().map(|l| l.1), ["English", "Spanish"]);
         assert_eq!(language(), "en");
     }
 }

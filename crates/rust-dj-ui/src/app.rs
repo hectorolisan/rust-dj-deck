@@ -831,7 +831,7 @@ impl App {
             }
             let old = i18n::language();
             let mut language = old;
-            settings::choice(ui, p, t("Language", "Idioma"), &i18n::LANGUAGES, &mut language);
+            settings::choice(ui, p, t("Language", "Idioma"), &i18n::languages(), &mut language);
             if language != old {
                 i18n::set(language);
                 let saved = self.library.set_setting("language", language);
