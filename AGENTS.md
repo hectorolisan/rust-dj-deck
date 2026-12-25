@@ -24,6 +24,9 @@ pinned to commit SHAs with a version comment. No Dependabot: dependencies are up
 Release: set the version in `Cargo.toml`, wait for CI on `main` and push a `v*` tag. `.github/workflows/release.yml` makes a draft, builds
 the three binaries with their `.sha256` and publishes it when all of them are in.
 
+Microsoft Store: `packaging/msix/build.ps1` packs the release `.exe` (identity from Partner Center, version from `Cargo.toml`). The release workflow leaves it
+as the `microsoft-store` artifact, unsigned because the Store signs it, to upload by hand. Update `PRIVACY.md` when the app talks to a new service or stores something new.
+
 ## Architecture
 
 `rust-dj-core` knows nothing of the interface. `rust-dj-ui` and the controller are two equal clients of the engine: both send

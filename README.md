@@ -163,6 +163,7 @@ rust-dj-deck/
 │   └── rust-dj-ui/          # app
 │       ├── assets/fonts/    # Geist fonts (OFL)
 │       └── src/             # decks, waves, mixer, library, settings and theme
+├── packaging/msix/          # Microsoft Store package
 └── public/                  # cover
 ```
 
@@ -181,5 +182,7 @@ Linux needs `libasound2-dev`.
 ---
 
 Developed by Héctor Olivares Sánchez.
+
+[Privacy policy](PRIVACY.md)
 
 Inspired by [Mixxx](https://github.com/mixxxdj/mixxx).
