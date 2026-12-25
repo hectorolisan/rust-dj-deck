@@ -2,7 +2,7 @@
 
 use super::inpulse200::{Action, NUDGE, PAD_STEMS, SCRATCH, Tempo, next_target, settle, steps};
 use super::{Event, JUMPS, Panel};
-use crate::deck::{HOT_CUES, LOOPS, STEMS};
+use crate::deck::{FlipMode, HOT_CUES, LOOPS, STEMS};
 use crate::dsp::FX;
 use crate::engine::{Command, DECKS, DeckCommand as C, SAMPLES, State};
 use std::sync::{Mutex, MutexGuard};
@@ -19,6 +19,8 @@ pub enum DeckTarget {
     Brake,
     Quantize,
     KeyLock,
+    FlipRecord,
+    FlipPlay,
     Loop,
     LoopHalf,
     LoopDouble,
@@ -65,6 +67,8 @@ impl DeckTarget {
             T::Brake,
             T::Quantize,
             T::KeyLock,
+            T::FlipRecord,
+            T::FlipPlay,
             T::Loop,
             T::LoopHalf,
             T::LoopDouble,
@@ -152,6 +156,8 @@ impl Target {
             T::Brake => deck.braking.get(),
             T::Quantize => deck.quantize.get() > 0.0,
             T::KeyLock => deck.key_lock.get(),
+            T::FlipRecord => deck.flip_mode() == FlipMode::Recording,
+            T::FlipPlay => deck.flip_mode() == FlipMode::Playing,
             T::Loop => deck.looping.get(),
             T::HotCue(i) => deck.cue(i).is_some(),
             T::Slice(i) => deck.slice() == Some(i),
@@ -188,6 +194,8 @@ impl Target {
             T::Brake => C::Brake,
             T::Quantize => C::Quantize(if deck.quantize.get() > 0.0 { 0.0 } else { 1.0 }),
             T::KeyLock => C::KeyLock(!deck.key_lock.get()),
+            T::FlipRecord => C::FlipRecord,
+            T::FlipPlay => C::FlipPlay,
             T::Loop => C::ToggleLoop,
             T::LoopHalf => C::ScaleLoop(0.5),
             T::LoopDouble => C::ScaleLoop(2.0),

@@ -30,7 +30,7 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 
 | Part | What it does |
 | --- | --- |
-| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, beat jump, slicer, quantize, key lock and shift, scratch and pitch bend |
+| Decks | Play, cue, sync (beat, tempo or Smart), tempo (±8, ±16, ±25 or ±50 %, faster up or down), 4 hot cues, beat loops, 4 saved loops, flip, beat jump, slicer, quantize, key lock and shift, scratch and pitch bend |
 | Vinyl brake | The platter slows down when you stop and speeds up when you play: 0 to 4 s, with linear, exponential or turntable curve. It is off until you set it in the settings |
 | Mixer | Gain, LOW and HIGH EQ, filter, volume, crossfader (linear or power curve, smooth to sharp, reverse or off), headphones cue and volume, and master limiter |
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem |
@@ -56,6 +56,8 @@ beats), **Extended** (higher, with a smaller library) or **Vertical** (at both s
 
 **KEY**, under the tempo fader, locks the key: the tempo no longer changes the pitch, except while you scratch or brake. Right click moves the
 key by semitones, or to one that mixes with the other deck.
+
+**Flip** records your jumps, loops and slices of a track and makes them again, to play your own edit of it. It is saved with the track.
 
 **Q** (quantize) rounds cues and loops to the beat, and keeps the rhythm when it jumps to them. Right click chooses how much.
 
@@ -89,10 +91,11 @@ It needs no setup. Every control works, and the lights follow the software.
 | LOAD | Load the selected track | Unload the deck |
 | ASSISTANT | Only tracks that match | |
 | HOT CUE pads | Set or play cues 1-4 | Delete them |
-| HOT CUE again | Next mode of those pads: jump, slicer, loops | |
+| HOT CUE again | Next mode of those pads: jump, slicer, loops, flip | |
 | … jump | Back 4 or 1 beats, forward 1 or 4 | 8 times more |
 | … slicer | Repeat a beat of the bar while held; the track goes on underneath | Repeat half a beat |
 | … loops | Save the loop, or go in and out of a saved one | Delete it |
+| … flip | Record, play, play when the track loads, clear | |
 | STEMS pads | Make the stems; then mute vocals, melody, bass, drums | Solo |
 | FX pads | Echo, reverb, crush; the fourth picks the stem | Only while held |
 | SAMPLER pads | Play | Stop |

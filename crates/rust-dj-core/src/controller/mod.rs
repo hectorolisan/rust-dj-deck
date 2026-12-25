@@ -53,10 +53,12 @@ pub enum Bank {
     Jump,
     Slicer,
     Loops,
+    /// Record, play, play with the track and clear.
+    Flip,
 }
 
 impl Bank {
-    pub const ALL: [Self; 4] = [Self::Cues, Self::Jump, Self::Slicer, Self::Loops];
+    pub const ALL: [Self; 5] = [Self::Cues, Self::Jump, Self::Slicer, Self::Loops, Self::Flip];
 }
 
 /// Beats that each pad jumps, and how many times more with SHIFT.

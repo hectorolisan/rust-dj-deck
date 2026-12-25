@@ -38,6 +38,8 @@ fn track(id: i64) -> Option<Arc<Track>> {
         grid: Some(Grid { bpm: 128.0, first: 0.0 }),
         cues: [None; HOT_CUES],
         loops: Default::default(),
+        flip: vec![],
+        flip_auto: false,
     }))
 }
 
@@ -88,6 +90,7 @@ fn callback_does_not_allocate() {
         remote.send(Command::SyncMode(SyncMode::Smart));
         for d in 0..2 {
             remote.deck(d, C::Quantize(1.0));
+            remote.deck(d, C::FlipRecord);
             remote.deck(d, C::KeyLock(true));
             remote.deck(d, C::KeyShift(2));
             remote.deck(d, C::BeatJump(4.0));

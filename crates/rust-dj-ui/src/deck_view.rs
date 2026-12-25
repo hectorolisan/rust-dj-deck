@@ -10,7 +10,7 @@ use eframe::egui::{
 use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Column, Key, tap_bpm};
 use rust_dj_core::controller::{Bank, FAR, JUMPS, PAD_STEMS, PadMode, Panel, next_target};
-use rust_dj_core::deck::{Bounds, Curve, Grid, HOT_CUES, LOOPS, MAX_GRID, MIN_GRID, Motor, STEMS};
+use rust_dj_core::deck::{Bounds, Curve, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_GRID, MIN_GRID, Motor, STEMS};
 use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
@@ -70,14 +70,23 @@ impl Loaded {
             key: row.key,
             overview: wave::overview(&wave),
             wave,
-            marks: (library.cues(id)?, library.loops(id)?),
+            marks: Marks {
+                cues: library.cues(id)?,
+                loops: library.loops(id)?,
+                flip: library.flip(id)?,
+            },
             changed: None,
         })
     }
 }
 
-/// Hot cues and saved loops of a track.
-type Marks = ([Option<f64>; HOT_CUES], [Option<Bounds>; LOOPS]);
+/// Hot cues, saved loops and flip of a track.
+#[derive(Clone, PartialEq)]
+struct Marks {
+    cues: [Option<f64>; HOT_CUES],
+    loops: [Option<Bounds>; LOOPS],
+    flip: (Vec<Leap>, bool),
+}
 
 #[derive(Default)]
 pub struct DeckView {
@@ -130,23 +139,30 @@ impl DeckView {
         let Some(loaded) = &mut self.loaded else {
             return Ok(());
         };
-        let marks: Marks = (
-            std::array::from_fn(|i| state.cue(i)),
-            std::array::from_fn(|i| state.saved_loop(i)),
-        );
+        let flip = state.flip();
+        // Without jumps there is nothing to play with the track.
+        let auto = state.flip_auto.get() && !flip.is_empty();
+        let marks = Marks {
+            cues: std::array::from_fn(|i| state.cue(i)),
+            loops: std::array::from_fn(|i| state.saved_loop(i)),
+            flip: (flip, auto),
+        };
         if marks == loaded.marks {
             loaded.changed = None;
-        } else if loaded.changed.replace(marks) == Some(marks) {
+        } else if loaded.changed.replace(marks.clone()).as_ref() == Some(&marks) {
             // Seen twice: not a glimpse of a track being replaced.
-            for (slot, cue) in marks.0.iter().enumerate() {
-                if *cue != loaded.marks.0[slot] {
+            for (slot, cue) in marks.cues.iter().enumerate() {
+                if *cue != loaded.marks.cues[slot] {
                     library.set_cue(loaded.id, slot, *cue)?;
                 }
             }
-            for (slot, bounds) in marks.1.iter().enumerate() {
-                if *bounds != loaded.marks.1[slot] {
+            for (slot, bounds) in marks.loops.iter().enumerate() {
+                if *bounds != loaded.marks.loops[slot] {
                     library.set_loop(loaded.id, slot, *bounds)?;
                 }
+            }
+            if marks.flip != loaded.marks.flip {
+                library.set_flip(loaded.id, &marks.flip.0, marks.flip.1)?;
             }
             loaded.marks = marks;
         }
@@ -499,6 +515,7 @@ fn banks(ui: &mut egui::Ui, p: &Palette, state: &DeckState, panel: &Panel, deck:
             (Bank::Jump, t("Jump", "Saltos")),
             (Bank::Slicer, "Slicer"),
             (Bank::Loops, "Loops"),
+            (Bank::Flip, "Flip"),
         ];
         let width = ui.available_width() - QUANTIZE - GAP;
         widgets::segments(ui, p, &format!("bank {deck}"), &options, &mut bank, width);
@@ -567,6 +584,53 @@ fn bank(ui: &mut egui::Ui, p: &Palette, state: &DeckState, bank: Bank, send: &im
                             "Mantener: repite este beat del compás mientras la canción sigue",
                         ));
                     held(ui, &pad, |down| send(C::Slice(i, 1.0, down)));
+                }
+                Bank::Flip => {
+                    let count = state.flip_len();
+                    let mode = state.flip_mode();
+                    let note = if i == 0 && count > 0 {
+                        format!("{count} {}", t("jumps", "saltos"))
+                    } else {
+                        String::new()
+                    };
+                    let (text, color, on, help, command) = match i {
+                        0 => (
+                            t("Record", "Grabar"),
+                            "red",
+                            mode == FlipMode::Recording,
+                            t(
+                                "Records every jump, loop and slice from now on, over the last ones",
+                                "Graba cada salto, loop y slice desde ahora, sobre los anteriores",
+                            ),
+                            C::FlipRecord,
+                        ),
+                        1 => (
+                            "Play",
+                            "green",
+                            mode == FlipMode::Playing,
+                            t("Makes the jumps again", "Repite los saltos"),
+                            C::FlipPlay,
+                        ),
+                        2 => (
+                            "Auto",
+                            "yellow",
+                            state.flip_auto.get(),
+                            t("Play it when the track loads", "Que suene al cargar la canción"),
+                            C::FlipAuto(!state.flip_auto.get()),
+                        ),
+                        _ => (
+                            t("Clear", "Borrar"),
+                            "red",
+                            false,
+                            t("Forgets the jumps", "Olvida los saltos"),
+                            C::FlipClear,
+                        ),
+                    };
+                    let enabled = if i == 0 { state.track().is_some() } else { count > 0 };
+                    let pad = Pad::new(text, p.tint(color), on).note(&note).enabled(enabled);
+                    if pad.show(ui, size).on_hover_text(help).clicked() {
+                        send(command);
+                    }
                 }
                 _ => {
                     let saved = state.saved_loop(i);
@@ -812,6 +876,8 @@ mod tests {
             grid: Some(grid),
             cues: Default::default(),
             loops: Default::default(),
+            flip: vec![],
+            flip_auto: false,
         };
         remote.deck(0, C::Load(Some(Arc::new(track))));
         let state = &remote.state.decks[0];
