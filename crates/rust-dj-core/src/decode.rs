@@ -8,9 +8,9 @@ use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::{MetadataRevision, StandardTag};
+use symphonia::core::meta::{MetadataRevision, RawValue, StandardTag, StandardVisualKey, Tag};
 
-const EXTENSIONS: [&str; 4] = ["mp3", "wav", "flac", "ogg"];
+const EXTENSIONS: [&str; 8] = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "aif", "aiff"];
 
 /// Files that can be opened. The videos need ffmpeg.
 pub fn extensions() -> Vec<&'static str> {
@@ -96,20 +96,65 @@ fn decode_file(path: &Path) -> Result<Audio> {
 pub struct Tags {
     pub title: String,
     pub artist: String,
+    pub genre: String,
+    pub year: Option<u16>,
+    /// Stars, up to 5. 0 when it has none.
+    pub rating: u8,
 }
 
 fn collect(revision: &MetadataRevision, tags: &mut Tags) {
     let per_track = revision.per_track.iter().flat_map(|t| &t.metadata.tags);
     for tag in revision.media.tags.iter().chain(per_track) {
+        if tags.rating == 0 {
+            tags.rating = stars(tag);
+        }
         match &tag.std {
             Some(StandardTag::TrackTitle(v)) if tags.title.is_empty() => tags.title = v.trim().to_owned(),
             Some(StandardTag::Artist(v)) if tags.artist.is_empty() => tags.artist = v.trim().to_owned(),
+            Some(StandardTag::Genre(v)) if tags.genre.is_empty() => tags.genre = v.trim().to_owned(),
+            Some(StandardTag::RecordingYear(y) | StandardTag::ReleaseYear(y)) if tags.year.is_none() => {
+                tags.year = Some(*y);
+            }
+            Some(StandardTag::RecordingDate(v) | StandardTag::ReleaseDate(v)) if tags.year.is_none() => {
+                tags.year = v.get(..4).and_then(|y| y.parse().ok());
+            }
             _ => {}
         }
     }
 }
 
-/// Title and artist. The file name stands in for a missing title.
+/// Stars of a rating tag.
+fn stars(tag: &Tag) -> u8 {
+    if let Some(StandardTag::Rating(ppm)) = tag.std {
+        return (f64::from(ppm) / 200_000.0).round().min(5.0) as u8;
+    }
+    // The one of the MP3 files goes from 0 to 255, and each program has its own steps: these are the ones of Windows.
+    match tag.raw.value {
+        RawValue::UnsignedInt(n @ 1..) if tag.raw.key == "POPM" => {
+            [32, 96, 160, 224].iter().filter(|step| n >= **step).count() as u8 + 1
+        }
+        _ => 0,
+    }
+}
+
+/// Picture inside of a file, as a JPEG or a PNG: the front cover or, without it, the first one.
+pub fn cover(path: &Path) -> Result<Option<Vec<u8>>> {
+    if video::is_video(path) {
+        return Ok(None);
+    }
+    guard(|| {
+        let mut format = open(path)?;
+        let mut metadata = format.metadata();
+        let Some(revision) = metadata.skip_to_latest() else {
+            return Ok(None);
+        };
+        let all = &revision.media.visuals;
+        let front = all.iter().find(|v| v.usage == Some(StandardVisualKey::FrontCover));
+        Ok(front.or(all.first()).map(|v| v.data.to_vec()))
+    })
+}
+
+/// What the file says of itself. The file name stands in for a missing title.
 pub fn tags(path: &Path) -> Result<Tags> {
     guard(|| read_tags(path))
 }
@@ -161,6 +206,38 @@ mod tests {
         assert_eq!((audio.rate, audio.frames.len()), (48_000, 5000));
         assert_eq!(audio.frames, frames);
         assert_eq!(tags.title, path.file_stem().unwrap().to_str().unwrap());
+    }
+
+    #[test]
+    fn reads_aiff() {
+        // 16 bits, stereo, 44100 Hz as an 80 bit float.
+        let frames: Vec<[i16; 2]> = (0..500).map(|i| [i * 3, -i]).collect();
+        let sound: Vec<u8> = frames.iter().flatten().flat_map(|v| v.to_be_bytes()).collect();
+        let mut file = b"FORM".to_vec();
+        file.extend((46 + sound.len() as u32).to_be_bytes());
+        file.extend(b"AIFFCOMM\0\0\0\x12\0\x02");
+        file.extend(500u32.to_be_bytes());
+        file.extend(b"\0\x10\x40\x0e\xac\x44\0\0\0\0\0\0SSND");
+        file.extend((8 + sound.len() as u32).to_be_bytes());
+        file.extend([0; 8]);
+        file.extend(sound);
+        let path = std::env::temp_dir().join(format!("rust-dj-{}.aiff", std::process::id()));
+        std::fs::write(&path, file).unwrap();
+        let audio = decode(&path);
+        std::fs::remove_file(&path).unwrap();
+        let audio = audio.unwrap();
+        assert_eq!((audio.rate, audio.frames), (44_100, frames));
+    }
+
+    #[test]
+    fn ratings_become_stars() {
+        use symphonia::core::meta::RawTag;
+        let raw = |n: u64| Tag::new(RawTag::new("POPM", RawValue::UnsignedInt(n)));
+        assert_eq!([0, 1, 64, 128, 196, 255].map(|n| stars(&raw(n))), [0, 1, 2, 3, 4, 5]);
+        let other = RawTag::new("TBPM", RawValue::UnsignedInt(128));
+        assert_eq!(stars(&Tag::new(other)), 0);
+        let ppm = Tag::new_std(RawTag::new("RATING", "60"), StandardTag::Rating(600_000));
+        assert_eq!(stars(&ppm), 3);
     }
 
     #[test]

@@ -2,11 +2,12 @@
 
 use crate::analysis::{self, Analysis};
 use crate::deck::{Audio, Track};
+use crate::decode::Tags;
 use crate::engine::{DECKS, DeckCommand, Remote};
-use crate::library::{self, Library};
+use crate::library::{self, Library, Row};
 use crate::stems::{Cache, Progress, Separator};
-use crate::{decode, guard};
-use std::collections::HashMap;
+use crate::{decode, guard, import};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -18,6 +19,13 @@ use std::time::{Duration, Instant};
 const TELL_EVERY: Duration = Duration::from_secs(1);
 /// Each one keeps a whole track in memory.
 const MAX_ANALYSTS: usize = 4;
+
+/// Tracks whose file is gone, by the name of the file.
+type Lost = HashMap<String, Vec<Row>>;
+
+fn name_of(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().to_lowercase()
+}
 
 pub struct Jobs {
     pub library: Arc<Library>,
@@ -31,6 +39,7 @@ pub struct Jobs {
     /// Goes up when the library changes.
     revision: AtomicU64,
     busy: AtomicBool,
+    missing: Mutex<HashSet<i64>>,
     wake: Mutex<Sender<()>>,
     errors: Mutex<Vec<String>>,
     told: Mutex<Instant>,
@@ -53,6 +62,7 @@ impl Jobs {
             stems_on_load: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             busy: AtomicBool::new(false),
+            missing: Default::default(),
             wake: Mutex::new(wake),
             errors: Default::default(),
             told: Mutex::new(Instant::now()),
@@ -71,6 +81,7 @@ impl Jobs {
         });
         let (worker, models) = (jobs.clone(), data.join("models"));
         thread::spawn(move || worker.separate_all(&separations, &models));
+        jobs.run(Self::look_over);
         jobs
     }
 
@@ -150,30 +161,173 @@ impl Jobs {
         }
     }
 
-    /// Adds files and folders to the library.
-    pub fn add(self: &Arc<Self>, paths: Vec<PathBuf>) {
+    /// Runs something slow, tells what fails, and analyzes what is new.
+    fn run(self: &Arc<Self>, work: impl FnOnce(&Self) -> crate::Result<()> + Send + 'static) {
         let jobs = self.clone();
         thread::spawn(move || {
-            for path in paths {
-                let files = if path.is_dir() {
-                    library::files(&path)
-                } else {
-                    vec![path]
-                };
-                for file in files.iter().filter(|f| library::is_sound(f)) {
-                    if jobs.library.contains(file).unwrap_or(false) {
-                        continue;
-                    }
-                    let added = decode::tags(file).and_then(|tags| jobs.library.add(file, &tags));
-                    match added {
-                        Ok(_) => jobs.touch_soon(),
-                        Err(e) => jobs.fail(format!("{}: {e}", file.display())),
-                    }
-                }
+            if let Err(e) = guard(|| work(&jobs)) {
+                jobs.fail(e.to_string());
             }
             jobs.touch();
             let _ = jobs.wake.lock().unwrap().send(());
         });
+    }
+
+    /// Adds files, folders and playlists to the library.
+    pub fn add(self: &Arc<Self>, paths: Vec<PathBuf>) {
+        self.run(move |jobs| {
+            let mut lost = jobs.lost()?;
+            for path in paths {
+                if path.is_dir() {
+                    jobs.library.add_folder(&path)?;
+                    jobs.add_files(&library::files(&path), &mut lost);
+                } else if import::is_playlist(&path) {
+                    if let Err(e) = jobs.import(&path, &mut lost) {
+                        jobs.fail(format!("{}: {e}", path.display()));
+                    }
+                } else if library::is_sound(&path) {
+                    jobs.add_files(&[path], &mut lost);
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// Looks for new files in the folders of the library.
+    pub fn rescan(self: &Arc<Self>) {
+        self.run(|jobs| {
+            let mut lost = jobs.lost()?;
+            for folder in jobs.library.folders()? {
+                jobs.add_files(&library::files(&folder), &mut lost);
+            }
+            Ok(())
+        });
+    }
+
+    /// Looks in a folder for the tracks whose file is gone, without adding anything else.
+    pub fn find_lost(self: &Arc<Self>, folder: PathBuf) {
+        self.run(move |jobs| {
+            let mut lost = jobs.lost()?;
+            for file in library::files(&folder) {
+                if lost.contains_key(&name_of(&file)) {
+                    jobs.find(&file, &decode::tags(&file)?, &mut lost)?;
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// The user says where the file of a track is.
+    pub fn locate(self: &Arc<Self>, id: i64, path: PathBuf) {
+        self.run(move |jobs| {
+            // Only something that can be played.
+            decode::tags(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let row = jobs.library.track(id)?;
+            jobs.relocate(&row, &path)?;
+            jobs.lost().map(drop)
+        });
+    }
+
+    fn relocate(&self, row: &Row, path: &Path) -> crate::Result<()> {
+        self.library.relocate(row.id, path)?;
+        self.cache.relocate(&row.path, path)
+    }
+
+    /// Tracks whose file is gone, by the name of the file.
+    fn lost(&self) -> crate::Result<Lost> {
+        let rows = self.library.tracks()?;
+        let gone: Vec<Row> = rows.into_iter().filter(|r| !r.path.exists()).collect();
+        *self.missing.lock().unwrap() = gone.iter().map(|r| r.id).collect();
+        let mut lost = Lost::new();
+        for row in gone {
+            lost.entry(name_of(&row.path)).or_default().push(row);
+        }
+        Ok(lost)
+    }
+
+    /// Ids of the tracks whose file is gone, since the last look.
+    pub fn missing(&self) -> HashSet<i64> {
+        self.missing.lock().unwrap().clone()
+    }
+
+    /// Finds the track of a file that is in another place. Returns its id.
+    fn find(&self, file: &Path, tags: &Tags, lost: &mut Lost) -> crate::Result<Option<i64>> {
+        let Some(rows) = lost.get_mut(&name_of(file)) else {
+            return Ok(None);
+        };
+        // Many files have the same name, like `01.mp3`.
+        let same = |r: &Row| r.title == tags.title && r.artist == tags.artist;
+        let Some(at) = rows.iter().position(same) else {
+            return Ok(None);
+        };
+        let row = rows.swap_remove(at);
+        self.relocate(&row, file)?;
+        self.missing.lock().unwrap().remove(&row.id);
+        self.touch_soon();
+        Ok(Some(row.id))
+    }
+
+    fn add_files(&self, files: &[PathBuf], lost: &mut Lost) {
+        for file in files {
+            let known = self.library.contains(file).unwrap_or(false);
+            // It may be both a new file and the one that was lost.
+            if known && !lost.contains_key(&name_of(file)) {
+                continue;
+            }
+            let added = decode::tags(file).and_then(|tags| match self.find(file, &tags, lost)? {
+                Some(id) => Ok(id),
+                None => self.library.add(file, &tags),
+            });
+            match added {
+                Ok(_) => self.touch_soon(),
+                Err(e) => self.fail(format!("{}: {e}", file.display())),
+            }
+        }
+    }
+
+    fn import(&self, path: &Path, lost: &mut Lost) -> crate::Result<()> {
+        let import = import::read(path)?;
+        let files: Vec<PathBuf> = import.tracks.iter().map(|t| t.0.clone()).collect();
+        self.add_files(&files, lost);
+        let rows = self.library.tracks()?;
+        let ids: HashMap<&Path, i64> = rows.iter().map(|r| (r.path.as_path(), r.id)).collect();
+        for (file, marks) in &import.tracks {
+            let Some(&id) = ids.get(file.as_path()) else {
+                continue;
+            };
+            // What the user set here stays.
+            if self.library.cues(id)?.iter().all(Option::is_none) {
+                for (slot, at) in &marks.cues {
+                    self.library.set_cue(id, *slot, Some(*at))?;
+                }
+            }
+            if self.library.loops(id)?.iter().all(Option::is_none) {
+                for (slot, bounds) in marks.loops.iter().enumerate() {
+                    self.library.set_loop(id, slot, Some(*bounds))?;
+                }
+            }
+        }
+        for (name, files) in &import.lists {
+            let list = self.library.playlist_named(name)?;
+            for id in files.iter().filter_map(|f| ids.get(f.as_path())) {
+                self.library.add_to_playlist(list, *id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds out which files are gone, and reads the tags that older versions left out.
+    fn look_over(&self) -> crate::Result<()> {
+        self.lost()?;
+        self.touch();
+        for row in self.library.tracks()?.iter().filter(|r| r.genre.is_none()) {
+            // One that cannot be read now is tried again the next time.
+            if let Ok(tags) = decode::tags(&row.path) {
+                self.library.save_tags(row.id, &tags)?;
+                self.touch_soon();
+            }
+        }
+        Ok(())
     }
 
     /// Decodes a track and puts it on a deck.
@@ -338,6 +492,57 @@ mod tests {
         assert!(library.tracks().unwrap().iter().all(|r| r.seconds == Some(1.0)));
         // They have no tags to read, so they never get in.
         assert_eq!(jobs.errors().len(), 2);
+        drop((jobs, library));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn finds_files_that_moved_and_imports_lists() {
+        let folder = std::env::temp_dir().join(format!("rust-dj-moved-{}", std::process::id()));
+        let (before, after) = (folder.join("before"), folder.join("after"));
+        std::fs::create_dir_all(&before).unwrap();
+        for name in ["a", "b", "c"] {
+            decode::write_wav(&before.join(format!("{name}.wav")), 8000, &[[1000; 2]; 8000]).unwrap();
+        }
+        let library = Arc::new(Library::open(&folder.join("library.db")).unwrap());
+        let (_engine, remote) = Engine::new(8000);
+        let jobs = Jobs::new(library.clone(), remote, &folder);
+        let wait = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed().as_secs() < 30);
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let paths = |folder: &Path| {
+            let rows = library.tracks().unwrap();
+            rows.iter().filter(|r| r.path.starts_with(folder)).count()
+        };
+        jobs.add(vec![before.clone()]);
+        wait(&|| paths(&before) == 3 && library.next_unanalyzed(0).unwrap().is_none());
+        let first = library.tracks().unwrap()[0].id;
+        library.set_cue(first, 0, Some(0.5)).unwrap();
+        // The folder changes its name, and one more file comes with it.
+        std::fs::rename(&before, &after).unwrap();
+        decode::write_wav(&after.join("d.wav"), 8000, &[[1000; 2]; 8000]).unwrap();
+        jobs.find_lost(after.clone());
+        wait(&|| paths(&after) == 3);
+        assert_eq!(library.tracks().unwrap().len(), 3);
+        assert_eq!(library.cues(first).unwrap()[0], Some(0.5));
+        wait(&|| jobs.missing().is_empty());
+        std::fs::write(folder.join("Friday.m3u"), "after/d.wav\nafter/a.wav\n").unwrap();
+        jobs.add(vec![folder.join("Friday.m3u")]);
+        let lists = || library.playlists().unwrap();
+        wait(&|| {
+            lists()
+                .first()
+                .is_some_and(|l| library.playlist(l.id).unwrap().len() == 2)
+        });
+        assert_eq!(
+            (lists()[0].name.as_str(), library.tracks().unwrap().len()),
+            ("Friday", 4)
+        );
+        assert!(jobs.errors().is_empty());
         drop((jobs, library));
         let _ = std::fs::remove_dir_all(folder);
     }

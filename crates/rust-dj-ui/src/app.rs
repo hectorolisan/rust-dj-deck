@@ -3,6 +3,7 @@ use crate::i18n::{self, t};
 use crate::library_view::{Action, LibraryView, Playing};
 use crate::mapping_view;
 use crate::mixer_view::{self, SampleAction};
+use crate::plays::{self, Plays};
 use crate::settings::Shown;
 use crate::theme::Palette;
 use crate::video_view::VideoView;
@@ -12,14 +13,15 @@ use crate::{credit, files, settings, theme, wave_gl};
 use eframe::egui::{self, Key, Popup, PopupCloseBehavior, RichText, ThemePreference, vec2};
 use rust_dj_core::controller::{Bank, Controller, Event, Panel, TEMPO_RANGES};
 use rust_dj_core::deck::FlipMode;
-use rust_dj_core::decode;
 use rust_dj_core::engine::{Command, Crossfade, DECKS, DeckCommand, Remote, SAMPLES};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::output::{self, Output};
 use rust_dj_core::recorder::Recorder;
 use rust_dj_core::sounds;
+use rust_dj_core::{decode, import};
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -65,6 +67,9 @@ pub struct App {
     browser: LibraryView,
     samples: [String; SAMPLES],
     recorder: Option<Recorder>,
+    plays: Plays,
+    /// Last look at what is heard.
+    heard_at: Instant,
     /// The library takes the place of the decks.
     expanded: bool,
     toast: Option<(String, Instant)>,
@@ -114,7 +119,7 @@ fn drop_panel(
 }
 
 /// As a clock.
-fn elapsed(seconds: u64) -> String {
+pub fn elapsed(seconds: u64) -> String {
     format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
 
@@ -215,6 +220,8 @@ impl App {
             browser: LibraryView::new(),
             samples: Default::default(),
             recorder: None,
+            plays: Plays::default(),
+            heard_at: Instant::now(),
             expanded: false,
             toast: None,
             errors: vec![],
@@ -387,6 +394,49 @@ impl App {
             .now()
             .and_then(|name| Recorder::start(self.remote.clone(), &folder, &name));
         self.recorder = self.check(started);
+        // What was already on when the recording started.
+        for (d, (_, heard)) in self.heard().into_iter().enumerate() {
+            if let Some(id) = self.plays.counted(d).filter(|_| heard) {
+                self.list_track(id, 0.0);
+            }
+        }
+    }
+
+    /// Track of each deck, and whether the people hear it.
+    fn heard(&self) -> [(Option<i64>, bool); DECKS] {
+        let state = &self.remote.state;
+        let gains = state.crossfade().gains(state.crossfader.get());
+        std::array::from_fn(|d| {
+            let deck = &state.decks[d];
+            let level = deck.volume.get() * gains[d];
+            (deck.track(), deck.playing.get() && level > 0.05)
+        })
+    }
+
+    /// Keeps the history, and the list of tracks next to the recording.
+    fn watch_plays(&mut self) {
+        let dt = self.heard_at.elapsed().as_secs_f64();
+        self.heard_at = Instant::now();
+        for (id, ago) in self.plays.update(self.heard(), dt) {
+            let saved = self.library.add_play(id);
+            self.check(saved);
+            self.jobs.touch();
+            self.list_track(id, ago);
+        }
+    }
+
+    /// Writes a track that came in `ago` seconds ago in the list of the recording, if there is one.
+    fn list_track(&mut self, id: i64, ago: f64) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        let (path, now) = (recorder.path.with_extension("txt"), recorder.seconds() as f64);
+        let written = self.library.track(id).and_then(|row| {
+            let line = plays::line(now - ago, &row.artist, &row.title);
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+            Ok(file.write_all(line.as_bytes())?)
+        });
+        self.check(written);
     }
 
     fn record_button(&mut self, ui: &mut egui::Ui) {
@@ -497,7 +547,9 @@ impl App {
         if ctx.text_edit_focused() {
             return;
         }
-        self.browser.keys(ctx);
+        let library = self.library.clone();
+        let moved = self.browser.keys(ctx, &library);
+        self.check(moved);
         let keys = [(Key::Z, Key::X, Key::C, Key::V), (Key::B, Key::N, Key::M, Key::Comma)];
         for (deck, (load, cue, play, sync)) in keys.into_iter().enumerate() {
             let (down, up) = ctx.input(|i| (i.key_pressed(cue), i.key_released(cue)));
@@ -899,8 +951,21 @@ impl App {
             }
             Some(Action::AddFolder) => self.jobs.add(dialog().pick_folders().unwrap_or_default()),
             Some(Action::AddFiles) => {
-                let files = dialog().add_filter("audio", &decode::extensions());
+                let kinds = [decode::extensions(), import::EXTENSIONS.to_vec()].concat();
+                let files = dialog().add_filter(t("Music and playlists", "Música y playlists"), &kinds);
                 self.jobs.add(files.pick_files().unwrap_or_default());
+            }
+            Some(Action::Rescan) => self.jobs.rescan(),
+            Some(Action::FindLost) => {
+                if let Some(folder) = dialog().pick_folder() {
+                    self.jobs.find_lost(folder);
+                }
+            }
+            Some(Action::Locate(id)) => {
+                let files = dialog().add_filter("audio", &decode::extensions());
+                if let Some(path) = files.pick_file() {
+                    self.jobs.locate(id, path);
+                }
             }
             None => {}
         }
@@ -937,6 +1002,7 @@ impl eframe::App for App {
         if self.saved_at.elapsed() > SAVE_EVERY {
             self.save_mixer();
         }
+        self.watch_plays();
         let (library, revision) = (self.library.clone(), self.jobs.revision());
         for d in 0..DECKS {
             let state = &self.remote.state.decks[d];
@@ -949,7 +1015,7 @@ impl eframe::App for App {
         }
         let assist = self.panel.assist().then(|| (self.playing(), self.panel.tempo_range()));
         self.browser.assist(assist);
-        let refreshed = self.browser.refresh(&library, revision);
+        let refreshed = self.browser.refresh(&self.jobs);
         self.check(refreshed);
         self.remote.collect();
         let state = &self.remote.state;

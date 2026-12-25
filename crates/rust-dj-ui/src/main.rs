@@ -8,6 +8,7 @@ mod i18n;
 mod library_view;
 mod mapping_view;
 mod mixer_view;
+mod plays;
 mod settings;
 mod theme;
 mod video_view;

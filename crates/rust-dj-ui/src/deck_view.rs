@@ -13,13 +13,14 @@ use rust_dj_core::FX_NAMES;
 use rust_dj_core::analysis::{Key, tap_bpm};
 use rust_dj_core::controller::{Bank, FAR, JUMPS, PAD_STEMS, PadMode, Panel, next_target};
 use rust_dj_core::deck::{Bounds, Curve, FlipMode, Grid, HOT_CUES, LOOPS, Leap, MAX_GRID, MIN_GRID, Motor, STEMS};
+use rust_dj_core::decode;
 use rust_dj_core::engine::{Command, DeckCommand as C, DeckState, Remote, SyncMode};
 use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::Library;
 use rust_dj_core::stems::Progress;
 use rust_dj_core::video;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 pub const GAP: f32 = 6.0;
@@ -53,6 +54,7 @@ pub fn deck_color(p: &Palette, deck: usize) -> Color32 {
 /// What the interface knows of the track on a deck.
 pub struct Loaded {
     pub id: i64,
+    path: PathBuf,
     pub title: String,
     pub artist: String,
     pub key: Option<Key>,
@@ -71,6 +73,7 @@ impl Loaded {
         Ok(Self {
             id,
             video: video::of(&row.path).filter(|_| video::available()),
+            path: row.path,
             title: row.title,
             artist: row.artist,
             key: row.key,
@@ -86,6 +89,39 @@ impl Loaded {
     }
 }
 
+/// Side of the cover, in pixels. On screen it takes `COVER`.
+const COVER_PIXELS: u32 = 96;
+const COVER: f32 = 40.0;
+
+/// Picture of a track. It comes from its file, so a thread reads it.
+struct Cover {
+    track: i64,
+    picture: Arc<OnceLock<egui::ColorImage>>,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl Cover {
+    fn read(track: i64, path: PathBuf) -> Self {
+        let picture = Arc::new(OnceLock::new());
+        let place = picture.clone();
+        std::thread::spawn(move || {
+            // Without one, or with one that cannot be read, there is none.
+            if let Ok(Some(bytes)) = decode::cover(&path)
+                && let Ok(image) = image::load_from_memory(&bytes)
+            {
+                let filter = image::imageops::FilterType::Triangle;
+                let small = image.resize_to_fill(COVER_PIXELS, COVER_PIXELS, filter).to_rgb8();
+                let _ = place.set(egui::ColorImage::from_rgb([COVER_PIXELS as usize; 2], &small));
+            }
+        });
+        Self {
+            track,
+            picture,
+            texture: None,
+        }
+    }
+}
+
 /// Hot cues, saved loops and flip of a track.
 #[derive(Clone, PartialEq)]
 struct Marks {
@@ -97,6 +133,7 @@ struct Marks {
 #[derive(Default)]
 pub struct DeckView {
     pub loaded: Option<Loaded>,
+    cover: Option<Cover>,
     revision: u64,
     /// The engine moves in blocks of audio: this one moves with the screen.
     position: f64,
@@ -144,6 +181,9 @@ impl DeckView {
         if id != self.loaded.as_ref().map(|l| l.id) || (id.is_some() && revision != self.revision) {
             self.revision = revision;
             self.loaded = id.map(|id| Loaded::read(library, id)).transpose()?;
+            if self.cover.as_ref().map(|c| c.track) != id {
+                self.cover = self.loaded.as_ref().map(|l| Cover::read(l.id, l.path.clone()));
+            }
             return Ok(());
         }
         let Some(loaded) = &mut self.loaded else {
@@ -323,6 +363,13 @@ impl DeckView {
         shown: &Shown,
         other: Option<Key>,
     ) -> rust_dj_core::Result<bool> {
+        if let Some(cover) = &mut self.cover
+            && cover.texture.is_none()
+            && let Some(picture) = cover.picture.get()
+        {
+            let options = egui::TextureOptions::LINEAR;
+            cover.texture = Some(ui.ctx().load_texture("cover", picture.clone(), options));
+        }
         let remote = &*jobs.remote;
         let state = &remote.state.decks[deck];
         let color = deck_color(p, deck);
@@ -386,7 +433,14 @@ impl DeckView {
         let around = bpm.filter(|_| assist).map(|b| half_and_double(b, decimals));
         let side = if around.is_some() { side } else { 0.0 };
         let (numbers, clock) = (86.0 + 2.0 * side, 78.0);
-        let text = Rect::from_min_size(rect.min, vec2(rect.width() - numbers - clock - GAP, 20.0));
+        let mut text = Rect::from_min_size(rect.min, vec2(rect.width() - numbers - clock - GAP, 20.0));
+        let cover = self.cover.as_ref().and_then(|c| c.texture.as_ref());
+        // A narrow deck has no room for it either.
+        if let Some(texture) = cover.filter(|_| rect.width() >= 420.0) {
+            let place = Rect::from_min_size(rect.min, vec2(COVER, COVER));
+            egui::Image::new(texture).corner_radius(6).paint_at(ui, place);
+            text.min.x = place.right() + 8.0;
+        }
         let row = Layout::left_to_right(Align::Center);
         let (title, artist) = match &self.loaded {
             Some(l) => (l.title.as_str(), l.artist.as_str()),

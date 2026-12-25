@@ -6,7 +6,7 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 - **egui / eframe** — immediate-mode UI rendered with OpenGL (`glow`)
 - **cpal** — audio output (WASAPI, CoreAudio, ALSA)
 - **midir** — controls and lights of the controller, plug it in at any time
-- **symphonia** — MP3, WAV, FLAC and OGG
+- **symphonia** — MP3, WAV, FLAC, OGG, M4A (AAC and ALAC) and AIFF
 - **rtrb** — lock-free queues to the audio thread, which never allocates or waits
 - **rustfft** — tempo, beat grid, key and waveform analysis
 - **ONNX Runtime + HT-Demucs** — stem separation on the processor
@@ -36,8 +36,9 @@ so the system warns the first time, and each one has a `.sha256` file to check t
 | Effects | Echo, reverb and bit crusher per deck, on the whole track or on a single stem. Right click one for its amount, and for the beats of the echo |
 | Stems | Vocals, melody, bass and drums: mute or solo each one |
 | Sampler | 8 pads, each with its volume, once or in a loop, on the beat, and in the mix or only in the headphones: right click one to choose. The first four come with an airhorn, a siren, a subdrop and a sweep up, made by the app itself; the same menu changes or removes the sound |
-| Recording | Saves the mix to a 24-bit WAV, in `Rust DJ Deck` inside your music folder or wherever you choose |
-| Library | Folders, playlists, search, tempo and key of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
+| Recording | Saves the mix to a 24-bit WAV, in `Rust DJ Deck` inside your music folder or wherever you choose, with the list of tracks and when each one came in next to it |
+| Library | Folders, playlists in the order you want, search, tempo, key, genre, year, stars and cover of each track; the ones that mix well are green. Right click a track to load it, show its file or delete it |
+| History | Everything you played, the last one first. The tracks of the last 12 hours have a check mark |
 | Languages | English and Spanish, in the settings |
 | Assistant | Shows only the tracks that match the one playing in key and tempo, with its same key in green and the ones next to it on the Camelot wheel in yellow, and the half and the double of the BPM of each deck |
 
@@ -50,6 +51,14 @@ choose *Edit on the waveform* to drag the beats (with Shift, to stretch them). *
 
 Right click SYNC to choose how it works: **Beat** takes the tempo and the beat of the other deck until a tempo fader moves, **Tempo**
 only the tempo, and **Smart** stays on the beat of the other deck through its fader, jumps and loops.
+
+**Playlists**: with the list sorted by `#`, drag the tracks to put them in order, or move the selected one with `Alt` and the arrows. *+ Files* also takes M3U lists
+and the collection that rekordbox exports to XML, with its playlists, and its hot cues and loops for the tracks that have none here.
+
+**Rescan** looks for new files in the folders that you added. A track whose file is gone is greyed out: **Lost** looks for all of them in a folder, and
+right click → *Locate file* for one. They keep their cues, loops, stems and playlists. It also happens by itself when you add the folder where they are now.
+
+A track counts as played after 20 seconds on air. The stars are kept in the library, not in the file.
 
 The button in the corner of the waveforms chooses how to see them: **Horizontal**, **Stacked** (joined by the middle, to compare the
 beats), **Extended** (higher, with a smaller library) or **Vertical** (at both sides of the mixer). The mouse wheel zooms them.
@@ -124,7 +133,7 @@ The beatmatch guide lights point at the way to move the tempo fader and the whee
 | Deck A | `Z` | `X` | `C` | `V` |
 | Deck B | `B` | `N` | `M` | `,` |
 
-`↑` `↓` move through the tracks and `Ctrl+F` searches.
+`↑` `↓` move through the tracks, with `Alt` they move the track in its playlist, and `Ctrl+F` searches.
 
 ## Project Structure
 
@@ -141,6 +150,7 @@ rust-dj-deck/
 │   │   │   ├── analysis.rs  # tempo, grid, key and waveform
 │   │   │   ├── stems.rs     # stem separation and its cache
 │   │   │   ├── library.rs   # SQLite
+│   │   │   ├── import.rs    # playlists of other programs
 │   │   │   ├── jobs.rs      # background work
 │   │   │   └── controller/  # MIDI and the Inpulse 200 MK2 mapping
 │   │   └── tests/           # the audio callback never allocates

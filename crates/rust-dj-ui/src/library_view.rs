@@ -7,17 +7,37 @@ use eframe::egui::{self, Align, Align2, FontId, Key as Press, Rect, RichText, Se
 use rust_dj_core::analysis::Key;
 use rust_dj_core::controller::Event;
 use rust_dj_core::deck::Grid;
+use rust_dj_core::jobs::Jobs;
 use rust_dj_core::library::{Library, Playlist, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const STARS: u8 = 5;
+/// Width of a star.
+const STAR: f32 = 13.0;
+/// Seconds that a track is marked as played: a night.
+const NIGHT: i64 = 12 * 3600;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sort {
+    /// The order of the playlist, or of the history.
+    Manual,
     Title,
     Artist,
+    Genre,
+    Year,
+    Rating,
     Bpm,
     Key,
     Time,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shelf {
+    All,
+    History,
+    List(i64),
 }
 
 /// What plays now, to look for tracks that go with it.
@@ -36,16 +56,26 @@ pub enum Action {
     Delete(i64, PathBuf),
     AddFiles,
     AddFolder,
+    /// Look for new files in the folders.
+    Rescan,
+    /// Look for the files that are gone.
+    FindLost,
+    /// The user says where the file of a track is.
+    Locate(i64),
 }
 
 pub struct LibraryView {
     rows: Vec<Row>,
-    /// Title and artist of each row as they are searched and sorted: working them out is slow.
-    folded: Vec<[String; 2]>,
+    /// Title, artist and genre of each row as they are searched and sorted: working them out is slow.
+    folded: Vec<[String; 3]>,
     playlists: Vec<Playlist>,
-    /// Shown playlist, everything if none.
-    playlist: Option<i64>,
+    shelf: Shelf,
+    /// Tracks of the shelf in their order.
     members: Vec<i64>,
+    /// Tracks whose file is gone.
+    missing: HashSet<i64>,
+    /// There are folders to look at again.
+    folders: bool,
     /// Indexes of `rows` on screen.
     shown: Vec<usize>,
     pub search: String,
@@ -104,7 +134,15 @@ fn goes_with(row: &Row, playing: Playing, range: f64) -> bool {
     key && tempo
 }
 
-fn order(rows: &[Row], folded: &[[String; 2]], shown: &mut [usize], (by, down): (Sort, bool)) {
+/// The track at `from` goes before the one at `to`.
+fn reorder(ids: &mut Vec<i64>, from: usize, to: usize) {
+    let id = ids.remove(from);
+    ids.insert(if from < to { to - 1 } else { to }, id);
+}
+
+/// `members` is the order of the shelf.
+fn order(rows: &[Row], folded: &[[String; 3]], members: &[i64], shown: &mut [usize], (by, down): (Sort, bool)) {
+    let places: HashMap<i64, usize> = members.iter().enumerate().map(|(i, id)| (*id, i)).collect();
     // Tracks without the value go last in both directions.
     let number = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(a), Some(b)) if down => b.total_cmp(&a),
@@ -112,9 +150,14 @@ fn order(rows: &[Row], folded: &[[String; 2]], shown: &mut [usize], (by, down): 
         (a, b) => b.is_some().cmp(&a.is_some()),
     };
     shown.sort_by(|&a, &b| {
-        let ([title, artist], [other_title, other_artist]) = (&folded[a], &folded[b]);
+        let ([title, artist, genre], [other_title, other_artist, other_genre]) = (&folded[a], &folded[b]);
         let (a, b) = (&rows[a], &rows[b]);
         let words = match by {
+            Sort::Manual => places.get(&a.id).cmp(&places.get(&b.id)),
+            Sort::Genre => genre.cmp(other_genre).then_with(|| artist.cmp(other_artist)),
+            Sort::Year => return number(a.year.map(f64::from), b.year.map(f64::from)),
+            // The best ones first.
+            Sort::Rating => b.rating.cmp(&a.rating),
             Sort::Title => title.cmp(other_title),
             Sort::Artist => artist.cmp(other_artist).then_with(|| title.cmp(other_title)),
             Sort::Bpm => return number(a.grid.map(|g| g.bpm), b.grid.map(|g| g.bpm)),
@@ -134,8 +177,10 @@ impl LibraryView {
             rows: vec![],
             folded: vec![],
             playlists: vec![],
-            playlist: None,
+            shelf: Shelf::All,
             members: vec![],
+            missing: HashSet::new(),
+            folders: false,
             shown: vec![],
             search: String::new(),
             sort: (Sort::Artist, false),
@@ -154,24 +199,31 @@ impl LibraryView {
     }
 
     /// Reads the database again when `revision` moves.
-    pub fn refresh(&mut self, library: &Library, revision: u64) -> rust_dj_core::Result<()> {
+    pub fn refresh(&mut self, jobs: &Jobs) -> rust_dj_core::Result<()> {
+        let (library, revision) = (&jobs.library, jobs.revision());
         if revision == self.revision {
             return Ok(());
         }
         self.revision = revision;
         self.set_rows(library.tracks()?);
         self.playlists = library.playlists()?;
-        self.members = self
-            .playlist
-            .map(|id| library.playlist(id))
-            .transpose()?
-            .unwrap_or_default();
+        self.missing = jobs.missing();
+        self.folders = !library.folders()?.is_empty();
+        self.members = match self.shelf {
+            Shelf::All => vec![],
+            Shelf::History => library.history()?,
+            Shelf::List(id) => library.playlist(id)?,
+        };
         self.filter();
         Ok(())
     }
 
     fn set_rows(&mut self, rows: Vec<Row>) {
-        self.folded = rows.iter().map(|r| [fold(&r.title), fold(&r.artist)]).collect();
+        let genre = |r: &Row| fold(r.genre.as_deref().unwrap_or_default());
+        self.folded = rows
+            .iter()
+            .map(|r| [fold(&r.title), fold(&r.artist), genre(r)])
+            .collect();
         self.rows = rows;
     }
 
@@ -189,12 +241,12 @@ impl LibraryView {
         self.shown = (0..self.rows.len())
             .filter(|&i| {
                 let row = &self.rows[i];
-                (self.playlist.is_none() || members.contains(&row.id))
+                (self.shelf == Shelf::All || members.contains(&row.id))
                     && matches(&self.folded[i], &words)
                     && self.filtered_for.is_none_or(|(p, range)| goes_with(row, p, range))
             })
             .collect();
-        order(&self.rows, &self.folded, &mut self.shown, self.sort);
+        order(&self.rows, &self.folded, &self.members, &mut self.shown, self.sort);
     }
 
     fn move_by(&mut self, steps: i32) {
@@ -208,21 +260,46 @@ impl LibraryView {
         self.reveal = true;
     }
 
-    fn open(&mut self, playlist: Option<i64>) {
-        self.playlist = playlist;
+    /// The playlist that can be put in order by hand: all of it is on screen, as it is.
+    fn sortable(&self) -> Option<i64> {
+        let whole = self.sort == (Sort::Manual, false) && self.shown.len() == self.members.len();
+        match self.shelf {
+            Shelf::List(id) if whole => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Moves a track of the playlist before another place.
+    fn place(&mut self, library: &Library, from: usize, to: usize) -> rust_dj_core::Result<()> {
+        if let Some(list) = self.sortable() {
+            reorder(&mut self.members, from, to);
+            library.set_playlist(list, &self.members)?;
+            self.filter();
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, shelf: Shelf) {
+        if shelf != self.shelf {
+            // Everything has no order of its own.
+            let own = if shelf == Shelf::All {
+                Sort::Artist
+            } else {
+                Sort::Manual
+            };
+            self.sort = (own, false);
+        }
+        self.shelf = shelf;
         // Reads the members in the next `refresh`.
         self.revision = 0;
     }
 
     fn move_side(&mut self, steps: i32) {
-        // Everything comes before the playlists.
-        let at = self
-            .playlists
-            .iter()
-            .position(|l| Some(l.id) == self.playlist)
-            .map_or(0, |i| i as i32 + 1);
-        let to = (at + steps).clamp(0, self.playlists.len() as i32);
-        self.open((to > 0).then(|| self.playlists[to as usize - 1].id));
+        let lists = self.playlists.iter().map(|l| Shelf::List(l.id));
+        let shelves: Vec<Shelf> = [Shelf::All, Shelf::History].into_iter().chain(lists).collect();
+        let at = shelves.iter().position(|s| *s == self.shelf).unwrap_or(0) as i32;
+        let to = (at + steps).clamp(0, shelves.len() as i32 - 1);
+        self.open(shelves[to as usize]);
     }
 
     /// Turns of the knob of the board.
@@ -246,17 +323,29 @@ impl LibraryView {
         let mut delete = None;
         egui::ScrollArea::vertical()
             .id_salt("playlists")
-            .max_height((ui.available_height() - 66.0).max(40.0))
+            .max_height(
+                (ui.available_height()
+                    - if self.folders || !self.missing.is_empty() {
+                        96.0
+                    } else {
+                        66.0
+                    })
+                .max(40.0),
+            )
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let all = RichText::new(format!("{} ({})", t("All", "Todas"), self.rows.len()));
-                if ui.selectable_label(self.playlist.is_none(), all).clicked() {
-                    open = Some(None);
+                if ui.selectable_label(self.shelf == Shelf::All, all).clicked() {
+                    open = Some(Shelf::All);
+                }
+                let history = ui.selectable_label(self.shelf == Shelf::History, t("History", "Historial"));
+                if history.clicked() {
+                    open = Some(Shelf::History);
                 }
                 for list in &self.playlists {
-                    let label = ui.selectable_label(self.playlist == Some(list.id), &list.name);
+                    let label = ui.selectable_label(self.shelf == Shelf::List(list.id), &list.name);
                     if label.clicked() {
-                        open = Some(Some(list.id));
+                        open = Some(Shelf::List(list.id));
                     }
                     label.context_menu(|ui| {
                         if ui.button(t("Delete playlist", "Eliminar playlist")).clicked() {
@@ -265,12 +354,13 @@ impl LibraryView {
                     });
                 }
             });
-        if let Some(playlist) = open {
-            self.open(playlist);
+        if let Some(shelf) = open {
+            self.open(shelf);
         }
         if let Some(id) = delete {
             library.delete_playlist(id)?;
-            self.open(self.playlist.filter(|p| *p != id));
+            let gone = self.shelf == Shelf::List(id);
+            self.open(if gone { Shelf::All } else { self.shelf });
         }
         let hint = t("New playlist", "Nueva playlist");
         let field = widgets::field(ui, p, &mut self.new_playlist, hint, ui.available_width() - 16.0);
@@ -279,7 +369,7 @@ impl LibraryView {
             if !name.is_empty() {
                 let id = library.create_playlist(name)?;
                 self.new_playlist.clear();
-                self.open(Some(id));
+                self.open(Shelf::List(id));
             }
         }
         ui.horizontal(|ui| {
@@ -288,6 +378,23 @@ impl LibraryView {
             }
             if ui.button(t("+ Files", "+ Archivos")).clicked() {
                 action = Some(Action::AddFiles);
+            }
+        });
+        ui.horizontal(|ui| {
+            let help = t(
+                "Look for new files in the folders",
+                "Busca archivos nuevos en las carpetas",
+            );
+            if self.folders && ui.button(t("Rescan", "Reescanear")).on_hover_text(help).clicked() {
+                action = Some(Action::Rescan);
+            }
+            let help = t(
+                "Files that are not where they were: choose the folder to look for them",
+                "Archivos que ya no están donde estaban: elegir la carpeta donde buscarlos",
+            );
+            let lost = format!("{} ({})", t("Lost", "Perdidas"), self.missing.len());
+            if !self.missing.is_empty() && ui.button(lost).on_hover_text(help).clicked() {
+                action = Some(Action::FindLost);
             }
         });
         Ok(action)
@@ -330,14 +437,29 @@ impl LibraryView {
         const ROW: f32 = 30.0;
         let mut result = Ok(());
         let mut action = None;
-        let free = ui.available_width() - 210.0;
-        let columns = [
-            (Sort::Title, t("Title", "Título"), free * 0.58),
-            (Sort::Artist, t("Artist", "Artista"), free * 0.42),
+        let mut columns = vec![
             (Sort::Bpm, "BPM", 70.0),
             (Sort::Key, t("Key", "Tono"), 70.0),
             (Sort::Time, t("Time", "Tiempo"), 60.0),
         ];
+        if ui.available_width() > 800.0 {
+            let more = [
+                (Sort::Genre, t("Genre", "Género"), 120.0),
+                (Sort::Year, t("Year", "Año"), 50.0),
+                (Sort::Rating, t("Rating", "Nota"), f32::from(STARS) * STAR + 15.0),
+            ];
+            columns.splice(0..0, more);
+        }
+        if self.shelf != Shelf::All {
+            columns.insert(0, (Sort::Manual, "#", 34.0));
+        }
+        let free = ui.available_width() - 10.0 - columns.iter().map(|c| c.2).sum::<f32>();
+        let words = [
+            (Sort::Title, t("Title", "Título"), free * 0.58),
+            (Sort::Artist, t("Artist", "Artista"), free * 0.42),
+        ];
+        let first = usize::from(self.shelf != Shelf::All);
+        columns.splice(first..first, words);
         self.header(ui, p, &columns);
         // Stripes touch each other.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -348,10 +470,20 @@ impl LibraryView {
             scroll = scroll.vertical_scroll_offset((at.unwrap_or(0) as f32 * ROW - middle).max(0.0));
         }
         let mut changed = false;
+        // From where to where a track of the playlist goes.
+        let mut moved = None;
+        let sense = if self.sortable().is_some() {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
         scroll.show_rows(ui, ROW, self.shown.len(), |ui, range| {
             for at in range {
                 let row = &self.rows[self.shown[at]];
-                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), sense);
                 r.widget_info(|| {
                     let on = Some(row.id) == self.selected;
                     egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, &row.title)
@@ -367,37 +499,73 @@ impl LibraryView {
                 };
                 ui.painter().rect_filled(rect, 6, fill);
                 let mixes = playing.key.zip(row.key).and_then(|(a, b)| mix_color(a, b));
-                let broken = row.seconds == Some(0.0);
-                let cells = [
-                    row.title.clone(),
-                    row.artist.clone(),
-                    row.grid.map_or("-".into(), |g| format!("{:.1}", g.bpm)),
-                    row.key.map_or("-".into(), |k| format!("{} {}", k.camelot(), k.name())),
-                    match row.seconds {
-                        Some(s) if s > 0.0 => widgets::time(s, false),
-                        Some(_) => "error".into(),
-                        None => "...".into(),
-                    },
-                ];
+                let missing = self.missing.contains(&row.id);
+                let broken = missing || row.seconds == Some(0.0);
+                let played = row.played.is_some_and(|at| now - at < NIGHT);
                 let mut x = rect.left() + 8.0;
-                for (n, (text, (_, _, width))) in cells.into_iter().zip(columns).enumerate() {
+                let mut stars = Rect::NOTHING;
+                for &(sort, _, width) in &columns {
                     let area = Rect::from_min_size(pos2(x, rect.top()), vec2(width - 6.0, ROW));
-                    let color = match n {
+                    x += width;
+                    let text = match sort {
+                        Sort::Manual => (at + 1).to_string(),
+                        Sort::Title => row.title.clone(),
+                        Sort::Artist => row.artist.clone(),
+                        Sort::Genre => row.genre.clone().unwrap_or_default(),
+                        Sort::Year => row.year.map_or(String::new(), |y| y.to_string()),
+                        Sort::Rating => {
+                            stars = area;
+                            String::new()
+                        }
+                        Sort::Bpm => row.grid.map_or("-".into(), |g| format!("{:.1}", g.bpm)),
+                        Sort::Key => row.key.map_or("-".into(), |k| format!("{} {}", k.camelot(), k.name())),
+                        Sort::Time => match row.seconds {
+                            _ if missing => t("lost", "perdida").into(),
+                            Some(s) if s > 0.0 => widgets::time(s, false),
+                            Some(_) => "error".into(),
+                            None => "...".into(),
+                        },
+                    };
+                    let color = match sort {
                         _ if broken => p.muted.gamma_multiply(0.6),
-                        0 => p.fg,
-                        3 => mixes.map_or(p.muted, |c| p.tint(c)),
+                        Sort::Title if !played => p.fg,
+                        Sort::Key => mixes.map_or(p.muted, |c| p.tint(c)),
                         _ => p.muted,
                     };
-                    ui.painter_at(area).text(
-                        area.left_center(),
-                        Align2::LEFT_CENTER,
-                        text,
-                        FontId::proportional(12.0),
-                        color,
-                    );
-                    x += width;
+                    let mut from = area.left_center();
+                    if sort == Sort::Title && played {
+                        widgets::check(ui.painter(), from + vec2(5.0, 0.0), p.tint("green"));
+                        from.x += 15.0;
+                    }
+                    let font = FontId::proportional(12.0);
+                    ui.painter_at(area).text(from, Align2::LEFT_CENTER, text, font, color);
                 }
-                if r.clicked() || r.secondary_clicked() {
+                // The empty ones only show under the pointer.
+                let count = if r.hovered() { STARS } else { row.rating };
+                for i in 0..count.min(STARS) {
+                    let full = i < row.rating;
+                    let color = if full { p.tint("amber") } else { p.border };
+                    let center = stars.left_center() + vec2((f32::from(i) + 0.5) * STAR, 0.0);
+                    widgets::star(&ui.painter_at(stars), center, 5.0, color);
+                }
+                if let Some(at) = r.interact_pointer_pos().filter(|at| r.clicked() && stars.contains(*at)) {
+                    let star = ((at.x - stars.left()) / STAR).min(f32::from(STARS - 1)) as u8 + 1;
+                    // The same one again takes them all away.
+                    result = library.set_rating(row.id, if star == row.rating { 0 } else { star });
+                    changed = true;
+                }
+                r.dnd_set_drag_payload(at);
+                if r.dnd_hover_payload::<usize>().is_some() {
+                    let below = ui
+                        .input(|i| i.pointer.hover_pos())
+                        .is_some_and(|at| at.y > rect.center().y);
+                    let y = if below { rect.bottom() } else { rect.top() };
+                    ui.painter().hline(rect.x_range(), y, egui::Stroke::new(2.0, p.brand));
+                    if let Some(from) = r.dnd_release_payload::<usize>() {
+                        moved = Some((*from, at + usize::from(below)));
+                    }
+                }
+                if r.clicked() || r.secondary_clicked() || r.drag_started() {
                     self.selected = Some(row.id);
                     self.side = false;
                 }
@@ -418,11 +586,14 @@ impl LibraryView {
                             }
                         }
                     });
-                    if let Some(list) = self.playlist
+                    if let Shelf::List(list) = self.shelf
                         && ui.button(t("Remove from playlist", "Quitar de la playlist")).clicked()
                     {
                         result = library.remove_from_playlist(list, row.id);
                         changed = true;
+                    }
+                    if missing && ui.button(t("Locate file", "Localizar archivo")).clicked() {
+                        action = Some(Action::Locate(row.id));
                     }
                     if ui.button(files::show_name()).clicked() {
                         action = Some(Action::Show(row.path.clone()));
@@ -447,6 +618,9 @@ impl LibraryView {
         });
         if changed {
             self.revision = 0;
+        }
+        if let Some((from, to)) = moved {
+            self.place(library, from, to)?;
         }
         result.map(|()| action)
     }
@@ -493,13 +667,23 @@ impl LibraryView {
         .inner
     }
 
-    /// Arrow keys, when no text field has the keyboard.
-    pub fn keys(&mut self, ctx: &egui::Context) {
+    /// Arrow keys, when no text field has the keyboard. With Alt they move the track in its playlist.
+    pub fn keys(&mut self, ctx: &egui::Context, library: &Library) -> rust_dj_core::Result<()> {
         let steps =
             ctx.input(|i| i32::from(i.key_pressed(Press::ArrowDown)) - i32::from(i.key_pressed(Press::ArrowUp)));
-        if steps != 0 {
-            self.move_by(steps);
+        if steps == 0 {
+            return Ok(());
         }
+        if !ctx.input(|i| i.modifiers.alt) {
+            self.move_by(steps);
+            return Ok(());
+        }
+        let at = self.members.iter().position(|id| Some(*id) == self.selected);
+        if let Some(at) = at.filter(|at| (0..self.members.len() as i32).contains(&(*at as i32 + steps))) {
+            self.reveal = true;
+            self.place(library, at, if steps > 0 { at + 2 } else { at - 1 })?;
+        }
+        Ok(())
     }
 }
 
@@ -606,9 +790,47 @@ mod tests {
         }];
         v.control(Event::Focus);
         v.control(Event::Browse(1));
+        assert!(v.shelf == Shelf::History);
         v.control(Event::Browse(1));
-        assert_eq!(v.playlist, Some(9));
-        v.control(Event::Browse(-1));
-        assert_eq!(v.playlist, None);
+        v.control(Event::Browse(1));
+        assert!(v.shelf == Shelf::List(9) && v.sort.0 == Sort::Manual);
+        v.control(Event::Browse(-2));
+        assert!(v.shelf == Shelf::All && v.sort.0 == Sort::Artist);
+    }
+
+    #[test]
+    fn playlists_have_their_order() {
+        let mut v = view();
+        v.shelf = Shelf::List(9);
+        v.sort = (Sort::Manual, false);
+        v.members = vec![3, 1, 4];
+        v.filter();
+        assert_eq!((ids(&v), v.sortable()), (vec![3, 1, 4], Some(9)));
+        reorder(&mut v.members, 0, 2);
+        assert_eq!(v.members, [1, 3, 4]);
+        reorder(&mut v.members, 2, 0);
+        assert_eq!(v.members, [4, 1, 3]);
+        reorder(&mut v.members, 1, 3);
+        assert_eq!(v.members, [4, 3, 1]);
+        // With some of them out of sight it would lose them.
+        v.search = "ana".into();
+        v.filter();
+        assert_eq!((ids(&v), v.sortable()), (vec![3], None));
+    }
+
+    #[test]
+    fn sorts_by_stars_and_finds_genres() {
+        let mut v = view();
+        let mut rows = std::mem::take(&mut v.rows);
+        rows[0].rating = 3;
+        rows[3].rating = 5;
+        rows[1].genre = Some("Música House".into());
+        v.set_rows(rows);
+        v.sort = (Sort::Rating, false);
+        v.filter();
+        assert_eq!(ids(&v)[..2], [4, 1]);
+        v.search = "musica house".into();
+        v.filter();
+        assert_eq!(ids(&v), [2]);
     }
 }
