@@ -4,3 +4,6 @@
 .claude
 .venv
 .env*
+/trailer/renders
+/trailer/.hyperframes
+/trailer/vertical

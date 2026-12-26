@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="es" data-resolution="landscape">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <script src="assets/waves.js"></script>
+    <style>
+      @font-face { font-family: "Geist"; src: url("assets/fonts/Geist-Regular.ttf"); font-weight: 400; }
+      @font-face { font-family: "Geist"; src: url("assets/fonts/Geist-Medium.ttf"); font-weight: 500; }
+      @font-face { font-family: "Geist Mono"; src: url("assets/fonts/GeistMono-Regular.ttf"); }
+      @font-face { font-family: "Geist Pixel"; src: url("assets/fonts/GeistPixel-Square.ttf"); }
+      :root {
+        --card: #111; --border: #222; --fg: #ededef; --muted: #a1a1aa;
+        --a: #00bcff; --b: #ff637e; --green: #05df72;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+      #root { position: relative; width: 100%; height: 100%; overflow: hidden; font-family: "Geist", sans-serif; color: var(--fg); }
+      #cam, .scene { position: absolute; inset: 0; }
+      .scene { overflow: hidden; }
+      .abs { position: absolute; }
+      .px { font-family: "Geist Pixel", monospace; }
+      canvas { position: absolute; display: block; }
+
+      /* S1 */
+      #s1 { background: #000; }
+      .lines { position: absolute; left: 0; right: 0; top: 215px; text-align: center; }
+      .line { font-size: 132px; font-weight: 500; letter-spacing: -0.04em; line-height: 1.12; white-space: pre; }
+      .line .px { letter-spacing: 0; color: var(--b); }
+      .ch { display: none; }
+      #play { left: 760px; top: 730px; width: 400px; height: 150px; border-radius: 30px; border: 3px solid #333; background: #111; color: #fff; font-size: 54px; font-weight: 500; display: flex; align-items: center; justify-content: center; gap: 26px; }
+      #play svg { width: 46px; fill: currentColor; }
+
+      /* S2 */
+      .big { left: 0; right: 0; text-align: center; font-weight: 500; letter-spacing: -0.04em; color: #000; white-space: nowrap; }
+      .big span { display: inline-block; }
+      #s2, #s3, #s3b { perspective: 2000px; }
+      #board { left: 180px; top: 170px; width: 1560px; height: 800px; transform-style: preserve-3d; }
+      #board svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+      .slab { position: absolute; inset: 0; border-radius: 46px; background: #08080a; border: 2px solid #1c1c22; }
+
+      /* The interface, in the 1600x900 of the real window */
+      #ui { left: 0; top: 0; width: 1600px; height: 900px; background: #000; border-radius: 18px; transform-origin: 0 0; box-shadow: 0 60px 160px rgba(0,0,20,.65), 0 0 0 2px #2c2c33; overflow: hidden; }
+      #ui .c { position: absolute; background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+      #ui .p { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #161616; border: 1px solid #232323; border-radius: 6px; font-size: 12px; line-height: 13px; color: var(--fg); white-space: nowrap; }
+      #ui .p small { font-size: 10px; }
+      #ui .t { position: absolute; white-space: nowrap; line-height: 1; transform: translateY(-50%); }
+      #ui .r { transform: translate(-100%, -50%); }
+      #ui .m { transform: translate(-50%, -50%); }
+      #ui .row { position: absolute; left: 217px; top: 622px; width: 1364px; height: 30px; border-radius: 6px; font-size: 13px; }
+      #ui .row i { position: absolute; top: 15px; transform: translateY(-50%); font-style: normal; white-space: nowrap; }
+      .ring { position: absolute; border-radius: 12px; border: 3px solid; opacity: 0; }
+
+      /* Captions */
+      .cap { left: 0; right: 0; top: 940px; display: flex; justify-content: center; }
+      .cap div { display: flex; align-items: center; gap: 24px; height: 84px; padding: 0 40px; border-radius: 42px; background: #000; color: #fff; font-size: 42px; font-weight: 500; letter-spacing: -0.02em; box-shadow: 0 20px 50px rgba(0,0,20,.45), 0 0 0 2px #26262c; white-space: nowrap; }
+      .cap b { font-family: "Geist Pixel"; font-weight: 400; }
+
+      /* Stems */
+      .stem { left: 110px; width: 1700px; height: 190px; transform-style: preserve-3d; }
+      .stem canvas { left: 0; top: 0; width: 1700px; height: 190px; }
+      .stem .bg { position: absolute; inset: 0; border-radius: 26px; background: rgba(8,8,12,.92); border: 2px solid; }
+      .stem .name { position: absolute; left: 40px; top: 50%; transform: translateY(-50%); font-size: 74px; font-weight: 500; letter-spacing: -0.03em; }
+      .stem .solo { position: absolute; right: 36px; top: 50%; transform: translateY(-50%); font-size: 40px; padding: 12px 26px; border-radius: 16px; color: #000; }
+
+      /* Keys that match */
+      .fit { left: 190px; display: flex; align-items: center; gap: 30px; font-size: 62px; font-weight: 500; letter-spacing: -0.03em; color: #000; }
+      .fit b { font-weight: 400; letter-spacing: 0; padding: 14px 30px; border-radius: 22px; }
+
+      /* FX */
+      #sfx { background: #000; }
+      .word { left: 0; right: 0; top: 700px; text-align: center; font-size: 210px; font-weight: 500; letter-spacing: -0.05em; line-height: 1; color: #fff; }
+
+      /* Slams */
+      .slam { left: 0; right: 0; top: 400px; text-align: center; font-size: 270px; font-weight: 500; letter-spacing: -0.05em; line-height: 1; white-space: nowrap; }
+      #os { left: 0; right: 0; top: 270px; text-align: center; font-size: 128px; font-weight: 500; letter-spacing: -0.04em; color: #fff; }
+      .smp { top: 560px; width: 380px; height: 190px; border-radius: 28px; background: #121214; border: 3px solid #2b2b30; display: flex; align-items: center; justify-content: center; font-size: 50px; font-weight: 500; color: #fff; }
+      #smpcap { left: 0; right: 0; top: 810px; text-align: center; font-size: 42px; color: var(--muted); }
+
+      /* Outro */
+      .side { font-size: 620px; line-height: 1; color: #000; top: 200px; width: 700px; text-align: center; }
+      #xf { left: 460px; top: 850px; width: 1000px; height: 130px; }
+      #s6 { background: #000; }
+      #logo { left: 0; right: 0; top: 480px; text-align: center; font-size: 186px; line-height: 1; color: #fff; white-space: nowrap; }
+      #logo span { display: inline-block; }
+      #sub { left: 0; right: 0; top: 710px; text-align: center; font-size: 46px; font-weight: 500; letter-spacing: -0.02em; }
+      #url { left: 0; right: 0; top: 810px; display: flex; justify-content: center; }
+      #url div { font-family: "Geist Mono"; font-size: 38px; padding: 22px 42px; border-radius: 99px; background: #fff; color: #000; }
+      #url b { font-weight: 400; color: #d3294a; }
+      #note { left: 0; right: 0; top: 1010px; text-align: center; font-size: 24px; color: #8b8b94; }
+
+      /* Vertical: same scenes, other places. Text stays between 290 and 1450, clear of the buttons of TikTok, Reels and Shorts. */
+      .vb { display: none; }
+      .v .vb { display: inline; }
+      .v .lines { top: 500px; }
+      .v .line { font-size: 142px; }
+      .v #play { left: 310px; top: 1130px; width: 460px; height: 170px; font-size: 62px; }
+      .v #hail { top: 290px !important; font-size: 172px !important; padding: 0 160px; line-height: 1; white-space: normal; }
+      .v #board { left: -240px; top: 620px; }
+      .v .cap { top: 300px; }
+      .v #model { top: 1470px; }
+      .v .cap div { height: auto; min-height: 100px; padding: 22px 44px; border-radius: 50px; font-size: 46px; line-height: 1.15; text-align: center; }
+      .v .stem { left: 60px; width: 960px; height: 258px; }
+      .v .stem canvas { width: 960px; height: 258px; }
+      .v .stem .name { left: 36px; top: 48px; font-size: 62px; }
+      .v .stem .solo { right: 30px; top: 48px; font-size: 36px; padding: 8px 22px; }
+      .v .word { top: 1130px; font-size: 260px; }
+      .v #wheel { left: 480px !important; top: 1060px !important; width: 530px !important; }
+      .v .fit { left: 60px; flex-direction: column; align-items: flex-start; gap: 10px; font-size: 50px; line-height: 1.15; }
+      .v .fit b { padding: 12px 24px; }
+      .v .slam { top: 840px; font-size: 230px; }
+      .v .slam:nth-child(n + 3) { top: 730px; }
+      .v #os { top: 300px; font-size: 178px; line-height: 1.08; }
+      .v #os span { display: none; }
+      .v #smpcap { top: 1430px; font-size: 46px; }
+      .v #ab { top: 300px !important; font-size: 126px !important; }
+      .v .side { left: 190px !important; top: 560px; font-size: 540px; }
+      .v #xf { left: 40px; top: 1230px; }
+      .v #icon { left: 350px !important; top: 280px !important; width: 380px !important; height: 380px !important; }
+      .v #logo { top: 715px; font-size: 215px; line-height: 0.95; }
+      .v #sub { top: 1155px; font-size: 52px; line-height: 1.2; }
+      .v #url { top: 1315px; }
+      .v #note { top: 1450px; font-size: 28px; }
+
+      #vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 60%, rgba(0,0,20,.35) 100%); }
+      #tint, #flash, #fade { position: absolute; inset: 0; pointer-events: none; opacity: 0; }
+      #flash { background: #fff; }
+      #fade { background: #000; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="34" data-width="1920" data-height="1080">
+      <audio id="music" data-start="0" data-duration="34" data-track-index="20" data-volume="1" src="assets/soundtrack.wav"></audio>
+      <div id="cam">
+        <canvas id="dots" class="clip" data-start="3.9" data-duration="25.1" data-track-index="0" width="1920" height="1080"></canvas>
+
+        <section id="s2" class="scene clip" data-start="4" data-duration="4.1" data-track-index="1">
+          <div id="hail" class="abs big" style="top: 46px; font-size: 118px"><span>Conéctala</span> <span>y</span> <span>pincha.</span></div>
+          <div id="board" class="abs" data-layout-ignore></div>
+          <div id="model" class="abs cap"><div>Hercules DJControl Inpulse 200 MK2, <br class="vb" />sin configurar nada.</div></div>
+        </section>
+
+        <section id="s3" class="scene clip" data-start="8" data-duration="14" data-track-index="2"><div id="ui" class="abs" data-layout-ignore></div></section>
+        <section id="s3b" class="scene clip" data-start="12" data-duration="4.2" data-track-index="3"></section>
+        <section id="sfx" class="scene clip" data-start="18" data-duration="2" data-track-index="4">
+          <canvas id="fxc" width="1920" height="1080"></canvas>
+          <div class="abs word" id="wf">Filtro</div>
+          <div class="abs" id="echoes"></div>
+          <div class="abs word px" id="wc" style="letter-spacing: 0">Crush</div>
+        </section>
+        <section id="slib" class="scene clip" data-start="20" data-duration="2" data-track-index="5"><svg id="wheel" class="abs" viewBox="-330 -330 660 660" style="left: 1290px; top: 425px; width: 560px"></svg></section>
+        <section id="caps" class="scene clip" data-start="8" data-duration="14" data-track-index="6"></section>
+
+        <section id="s4" class="scene clip" data-start="22" data-duration="4" data-track-index="7">
+          <div class="abs slam">Rust.</div>
+          <div class="abs slam">Nativo.</div>
+          <div class="abs slam">Sin <br class="vb" />cuentas.</div>
+          <div class="abs slam">Open <br class="vb" />source.</div>
+          <div id="osw" class="abs" style="inset: 0">
+            <div id="os" class="abs">Windows <span style="color: var(--a)">·</span> <br class="vb" />macOS <span style="color: var(--b)">·</span> <br class="vb" />Linux</div>
+            <div id="smpcap" class="abs">Sampler incluido. Sí, con airhorn.</div>
+          </div>
+        </section>
+
+        <section id="s5" class="scene clip" data-start="26" data-duration="3" data-track-index="8">
+          <div id="ab" class="abs big" style="top: 60px; font-size: 104px"><span>De</span> <span>la</span> <span>A</span> <span>a</span> <span>la</span> <span>B.</span></div>
+          <div class="abs side px" id="sa" style="left: 160px">A</div>
+          <div class="abs side px" id="sb" style="left: 1060px">B</div>
+          <canvas id="xf" width="2000" height="260"></canvas>
+        </section>
+
+        <section id="s6" class="scene clip" data-start="28.6" data-duration="5.4" data-track-index="9">
+          <canvas id="hor" width="1920" height="1080"></canvas>
+          <canvas id="icon" width="720" height="720" style="left: 780px; top: 80px; width: 360px; height: 360px"></canvas>
+          <div id="logo" class="abs px"></div>
+          <div id="sub" class="abs">Gratis y open source para <br class="vb" />Windows, macOS y Linux.</div>
+          <div id="url" class="abs"><div>github.com/hectorolisan/<b>rust-dj-deck</b></div></div>
+          <div id="note" class="abs">Proyecto independiente, sin relación con Hercules ni Guillemot.</div>
+        </section>
+
+        <section id="s1" class="scene clip" data-start="0" data-duration="4.7" data-track-index="10">
+          <canvas id="flat" width="1920" height="1080"></canvas>
+          <div class="lines"><div class="line" id="l1"></div><div class="line" id="l2"></div></div>
+          <div id="play" class="abs"><svg viewBox="0 0 20 24"><path d="M1 1 L19 12 L1 23 Z" /></svg>PLAY</div>
+        </section>
+      </div>
+      <div id="vignette" class="clip" data-start="0" data-duration="34" data-track-index="11"></div>
+      <div id="tint" class="clip" data-start="0" data-duration="34" data-track-index="12"></div>
+      <div id="flash" class="clip" data-start="0" data-duration="34" data-track-index="13"></div>
+      <div id="fade" class="clip" data-start="0" data-duration="34" data-track-index="14"></div>
+    </div>
+    <script src="scripts/trailer.js"></script>
+  </body>
+</html>

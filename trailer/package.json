@@ -1,0 +1,13 @@
+{
+  "name": "trailer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sound": "node scripts/soundtrack.mjs",
+    "dev": "npx --yes hyperframes@0.10.20 preview",
+    "check": "npx --yes hyperframes@0.10.20 check",
+    "render": "npx --yes hyperframes@0.10.20 render -f 60 -o renders/rust-dj-deck-trailer.mp4",
+    "vertical": "node scripts/vertical.mjs && npx --yes hyperframes@0.10.20 render vertical -f 60 -o renders/rust-dj-deck-trailer-vertical.mp4",
+    "share": "npx --yes hyperframes@0.10.20 share"
+  }
+}
