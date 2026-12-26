@@ -19,7 +19,9 @@ Open source DJ software written in Rust: two decks, mixer, effects, sampler, ste
 
 ## Install
 
-Download the binary for your system from [Releases](https://github.com/hectorolisan/rust-dj-deck/releases). They are not signed,
+On Windows, get it from the [Microsoft Store](https://apps.microsoft.com/detail/9NBFFW04P4SV) or with `winget install --id 9NBFFW04P4SV --source msstore`.
+
+Or download the binary for your system from [Releases](https://github.com/hectorolisan/rust-dj-deck/releases). They are not signed,
 so the system warns the first time, and each one has a `.sha256` file to check the download.
 
 - **Windows** — needs the [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most computers already have
